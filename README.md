@@ -2,7 +2,7 @@
 
 给运营人员一条只读闭环：**查数 → 给结论 → 出动作建议**。本阶段不改价、不退款、不发券。
 
-默认智能体是 `ops`。订单、库存、报表、平台规则走工具；`calculator` / `now` 仍留给 `react` 做冒烟。
+默认智能体是 `ops`。订单、库存、报表、平台规则走工具。
 
 ## 安装
 
@@ -29,20 +29,6 @@ Copy-Item .env.example .env
 常用参数：`--tenant`、`--store`、`--operator`、`--role`（客服 / 运营 / 管理员）、`--session`。同一 `--session` 多轮可引用上一轮结论。
 
 客服只能查订单和政策；运营可查库存和报表。无权工具不会出现在模型可调用列表里，硬编工具名也会被拒绝。
-
-## 验证
-
-```powershell
-.\.venv\Scripts\python.exe scripts\smoke.py
-```
-
-离线冒烟覆盖：工具循环、越权、截断、脱敏、注入包裹、会话记忆、限额。
-
-在线评测（会调用真实模型）：
-
-```powershell
-.\.venv\Scripts\python.exe evals\run.py --limit 5
-```
 
 ## 扩展
 
