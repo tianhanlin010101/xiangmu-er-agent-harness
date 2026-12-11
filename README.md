@@ -28,7 +28,7 @@ Copy-Item .env.example .env
 ```
 
 - 单次提问只把最终回答打到标准输出。
-- `--verbose` 会逐行打印节点名：`memory_gate`、`agent`、`tools`、`agent`。
+- `--verbose` 会逐行打印节点名，例如 `memory_gate`、`semantic_gate`、`agent`、`tools`。
 - 不带问题或使用 `--interactive` 时进入问答，输入 `/exit` 退出。同一进程内、同一 `--session` 保留最近 10 对（1 问 + 1 答为一对）。
 - 单对超过 2000 字符时，用模型浓缩成「原话 + 摘要」再入窗。
 - `--no-memory` 关闭长期记忆读写，只保留窗口。
@@ -42,10 +42,14 @@ Copy-Item .env.example .env
 
 ## 记忆
 
-图入口有一个 `memory_gate` 节点，由它决定本次是否注入长期记忆：
+图入口先注入记忆，再由 `semantic_gate` 分流指标问题和普通问题：
 
 ```
-START → memory_gate → agent ⇄ tools → END
+START → memory_gate → semantic_gate
+                         ├─ metric    → metric_query → answer → END
+                         ├─ ambiguous → clarify → END
+                         ├─ none      → refuse → END
+                         └─ general   → agent ⇄ tools → END
 ```
 
 - **短期**：进程内最近 10 轮完整问答（`deque`），超出丢最旧；进程退出即消失。
@@ -53,6 +57,24 @@ START → memory_gate → agent ⇄ tools → END
 - **召回**：默认开启，注入上限 3000 token；`memory_recall=False` 或 `--no-recall` 本次不查库，仍会写入。
 - **写入**：图外 `MemoryCurator.after_turn`，图内只有只读的 `memory_gate`。
 - `POSTGRES_DSN` 留空时长期记忆降级为空存储，对话不受影响。
+
+## 语义层
+
+四个认证收入口径在 `src/agent_app/semantic/metrics/`：GMV、签收收入、确认收入、回款。指标问题由 `semantic_gate` 接管：多候选必须用户选，单候选由 `metric_query` 执行认证 SQL。agent 只保留 `calculator` / `now`。
+
+`SEMANTIC_ENABLED=false` 时所有问题走普通 ReAct。gate 分类不是 100%：误判为普通问题时代理没有指标工具，不会查错口径，但仍可能口头编数。查过数的轮次，`answer_metric` 会用代码把指标 ID、定义、时间、结果钉进最后一条 `AIMessage`（也因此会进记忆），不依赖模型自觉。宿主「口径信息」卡片只做兜底：正文已经带齐口径则不再追加。`ANSWER_CARD_ENABLED=false` 只关卡片，不影响 `AIMessage` 里的口径。详见 `语义层-能力边界.md`。
+
+```powershell
+# 灌 8 行金样例（2026-11：GMV 9400 / 签收 7800 / 确认 3300 / 回款 6730）
+.\.venv\Scripts\python.exe scripts\seed_semantic_demo.py
+
+# 不调模型：演示别名匹配与四口径（无 PG 时打印预期值）
+.\.venv\Scripts\python.exe scripts\demo_semantic.py
+
+# 单测；有 PG 时集成测试会自己建表并灌金样例
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m pytest -m integration
+```
 
 ## 扩展
 

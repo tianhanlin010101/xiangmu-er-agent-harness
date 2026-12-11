@@ -19,6 +19,7 @@ from agent_app.config import Settings
 
 if TYPE_CHECKING:
     from agent_app.memory.curator import MemoryCurator
+    from agent_app.semantic.layer import SemanticLayer
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,7 @@ class Deps:
     tools: tuple[BaseTool, ...]
     tool_map: Mapping[str, BaseTool]
     memory: MemoryCurator
+    semantics: SemanticLayer
 
     def __post_init__(self) -> None:
         if not isinstance(self.tools, tuple):

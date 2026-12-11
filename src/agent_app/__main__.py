@@ -2,8 +2,8 @@
 
 用途：把用户问题送进 react 图，打印回答后再写记忆。
 输入：问题文本、--session/--tenant/--store、召回开关。
-输出：stdout 上的回答；副作用是短期入窗、满 10 轮写长期库。
-流程：graph.invoke → print → MemoryCurator.after_turn
+输出：stdout 上的回答（查过指标时追加口径卡片）；副作用是短期入窗、满 10 轮写长期库。
+流程：graph.invoke → 口径卡片 → print → MemoryCurator.after_turn
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphRecursionError
 
+from agent_app.answer import append_metric_card
 from agent_app.config import load_settings
 from agent_app.container import build_deps
 from agent_app.deps import Deps, RunContext
@@ -85,7 +86,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("question", nargs="?", help="要询问的问题")
     parser.add_argument("--interactive", action="store_true", help="多轮问答，输入 /exit 退出")
-    parser.add_argument("--verbose", action="store_true", help="打印节点名（memory_gate、agent、tools）")
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="打印节点名（memory_gate、semantic_gate、metric_query、answer、agent、tools）",
+    )
     parser.add_argument("--session", default="", help="会话 ID，多轮复用同一 ID")
     parser.add_argument("--tenant", default="demo", help="租户 ID，长期记忆隔离")
     parser.add_argument("--store", default="store-1", help="店铺 ID，长期记忆隔离")
@@ -203,8 +208,13 @@ def _run_question(
         print(f"已达最大步数 {deps.settings.agent_max_steps}，可能存在工具调用死循环")
         return 2
 
-    print(text)
-    # 图已经结束，记忆更新放在图外，且不阻塞回答输出。
+    shown = (
+        append_metric_card(text, messages, semantics=deps.semantics)
+        if deps.settings.answer_card_enabled
+        else text
+    )
+    print(shown)
+    # 图已经结束，记忆更新放在图外；卡片只用于展示，不写入 messages。
     deps.memory.after_turn(ctx, messages)
     return 0
 

@@ -49,8 +49,8 @@ def call_model(state: AgentState, config: RunnableConfig, *, deps: Deps) -> dict
     return {"messages": [ai_message]}
 
 
-def call_tools(state: AgentState, deps: Deps) -> dict:
-    """用途：执行模型点名的工具。输入：最后一条 AIMessage.tool_calls。输出：对应 ToolMessage 列表。"""
+def call_tools(state: AgentState, config: RunnableConfig, *, deps: Deps) -> dict:
+    """用途：执行模型点名的工具。输入：最后一条 AIMessage.tool_calls。输出：ToolMessage 列表。"""
     last = state["messages"][-1]
     messages: list[ToolMessage] = []
     for call in getattr(last, "tool_calls", None) or []:

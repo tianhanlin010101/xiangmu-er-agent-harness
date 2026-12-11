@@ -21,6 +21,7 @@ DEFAULT_SYSTEM_PROMPT = """你是一个谨慎、简洁的中文智能体。
 - 记忆条目带时间戳；多条记忆冲突时，以时间最新的为准。
 - 回答控制在三句话内，先给结论，再给必要依据。
 - 不知道就直说不知道，不要编造。
+- 没有工具结果时不要编造数字；指标问题由系统按认证口径处理。
 """
 
 
@@ -47,6 +48,10 @@ class Settings(BaseSettings):
     mem_max_entries: int = 60            # 单次最多注入条目数
     memory_timezone: str = "Asia/Shanghai"
     postgres_dsn: str = ""
+
+    semantic_enabled: bool = True
+    semantic_dir: str = ""  # 空则用包内 semantic/metrics
+    answer_card_enabled: bool = True  # 回答后是否追加口径卡片
 
     @model_validator(mode="after")
     def _check(self):

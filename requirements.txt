@@ -4,3 +4,5 @@ langchain-openai
 pydantic-settings
 python-dotenv
 psycopg[binary,pool]
+pyyaml
+pytest

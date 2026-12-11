@@ -1,0 +1,28 @@
+id: revenue.confirmed
+name: 确认收入
+aliases: [收入, 财务收入, 确认营收]
+status: certified
+owner: finance
+version: 1
+definition: 财务确认的订单商品金额，不扣退款
+order_scope: confirmed
+time_field: confirmed_at
+refund_policy: ignore
+includes_shipping: false
+includes_tax: false
+sql: |
+  select date_trunc('month', confirmed_at) as month,
+         sum(item_amount) as value
+  from semantic_demo.order_item_fact
+  where tenant_id = %(tenant_id)s
+    and store_id = %(store_id)s
+    and confirmed_at >= %(start)s
+    and confirmed_at < %(end)s
+  group by 1 order by 1
+caveats:
+  - 不扣退款
+provenance:
+  source_sql: demo/revenue_confirmed.sql
+  source_tables: [semantic_demo.order_item_fact]
+  confirmed_by: finance_owner
+  confirmed_at: 2026-12-01

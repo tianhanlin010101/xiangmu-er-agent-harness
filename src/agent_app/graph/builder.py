@@ -1,9 +1,9 @@
 """装配 react 图并注册到工厂。
 
-用途：定义「用记忆 → 想 → 调工具」循环，不含记忆写入。
-输入：Deps（模型、工具、MemoryCurator）。
+用途：定义「用记忆 → 语义硬路由 / 普通 ReAct」循环，不含记忆写入。
+输入：Deps（模型、工具、MemoryCurator、SemanticLayer）。
 输出：CompiledGraph。
-拓扑：START → memory_gate → agent ⇄ tools → END
+拓扑：START → memory_gate → semantic_gate → metric_query|clarify|refuse|agent
 """
 
 from functools import partial
@@ -14,6 +14,15 @@ from langgraph.graph.state import CompiledStateGraph as CompiledGraph
 from agent_app.deps import Deps
 from agent_app.factory import AgentFactory
 from agent_app.graph.nodes import call_model, call_tools, memory_gate, should_continue
+from agent_app.graph.semantic import (
+    answer_metric,
+    clarify,
+    metric_query,
+    refuse,
+    route_metric_result,
+    route_semantic,
+    semantic_gate,
+)
 from agent_app.graph.state import AgentState
 
 
@@ -22,11 +31,34 @@ def build_react(deps: Deps) -> CompiledGraph:
     """用途：编译 react 图。输入：Deps。输出：可 invoke 的图。"""
     g = StateGraph(AgentState)
     g.add_node("memory_gate", partial(memory_gate, deps=deps))
+    g.add_node("semantic_gate", partial(semantic_gate, deps=deps))
+    g.add_node("metric_query", partial(metric_query, deps=deps))
+    g.add_node("answer", partial(answer_metric, deps=deps))
+    g.add_node("clarify", clarify)
+    g.add_node("refuse", refuse)
     g.add_node("agent", partial(call_model, deps=deps))
     g.add_node("tools", partial(call_tools, deps=deps))
 
     g.add_edge(START, "memory_gate")
-    g.add_edge("memory_gate", "agent")
+    g.add_edge("memory_gate", "semantic_gate")
+    g.add_conditional_edges(
+        "semantic_gate",
+        route_semantic,
+        {
+            "metric": "metric_query",
+            "ambiguous": "clarify",
+            "none": "refuse",
+            "general": "agent",
+        },
+    )
+    g.add_conditional_edges(
+        "metric_query",
+        route_metric_result,
+        {"ok": "answer", "error": "refuse"},
+    )
+    g.add_edge("answer", END)
+    g.add_edge("clarify", END)
+    g.add_edge("refuse", END)
     g.add_conditional_edges("agent", should_continue, {"tools": "tools", "end": END})
     g.add_edge("tools", "agent")
     return g.compile()

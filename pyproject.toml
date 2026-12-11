@@ -14,7 +14,18 @@ dependencies = [
     "pydantic-settings",
     "python-dotenv",
     "psycopg[binary,pool]",
+    "pyyaml",
 ]
+
+[project.optional-dependencies]
+dev = ["pytest"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+agent_app = ["semantic/metrics/*.yaml", "semantic/migrations/*.sql"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration: 需要本地 PostgreSQL；测试会自己灌金样例"]

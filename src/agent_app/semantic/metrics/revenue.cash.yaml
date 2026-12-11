@@ -1,0 +1,29 @@
+id: revenue.cash
+name: 回款
+aliases: [收入, 到账金额, 实收]
+status: certified
+owner: finance
+version: 1
+definition: 已到账金额，含运费，扣退款
+order_scope: paid
+time_field: cash_received_at
+refund_policy: deduct
+includes_shipping: true
+includes_tax: false
+sql: |
+  select date_trunc('month', cash_received_at) as month,
+         sum(item_amount + shipping_fee - refund_amount) as value
+  from semantic_demo.order_item_fact
+  where tenant_id = %(tenant_id)s
+    and store_id = %(store_id)s
+    and cash_received_at >= %(start)s
+    and cash_received_at < %(end)s
+  group by 1 order by 1
+caveats:
+  - 含运费
+  - 扣退款
+provenance:
+  source_sql: demo/revenue_cash.sql
+  source_tables: [semantic_demo.order_item_fact]
+  confirmed_by: finance_owner
+  confirmed_at: 2026-12-01

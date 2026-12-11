@@ -1,0 +1,30 @@
+id: revenue.gmv
+name: GMV
+aliases: [收入, 成交额, 下单金额, 交易额]
+status: certified
+owner: operations
+version: 1
+definition: 按订单创建时间统计的商品金额，不扣退款，含未支付订单，排除已取消
+order_scope: created
+time_field: created_at
+refund_policy: ignore
+includes_shipping: false
+includes_tax: false
+sql: |
+  select date_trunc('month', created_at) as month,
+         sum(item_amount) as value
+  from semantic_demo.order_item_fact
+  where tenant_id = %(tenant_id)s
+    and store_id = %(store_id)s
+    and created_at >= %(start)s
+    and created_at < %(end)s
+    and order_status <> 'cancelled'
+  group by 1 order by 1
+caveats:
+  - 含未支付订单
+  - 不扣退款
+provenance:
+  source_sql: demo/gmv.sql
+  source_tables: [semantic_demo.order_item_fact]
+  confirmed_by: demo_owner
+  confirmed_at: 2026-12-01
