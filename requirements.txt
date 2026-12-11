@@ -3,5 +3,4 @@ langchain-core
 langchain-openai
 pydantic-settings
 python-dotenv
-sqlalchemy
-httpx
+psycopg[binary,pool]

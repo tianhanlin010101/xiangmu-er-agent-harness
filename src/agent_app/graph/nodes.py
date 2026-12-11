@@ -1,4 +1,9 @@
-"""agent / tools 节点。权限过滤走 bind，调用时再复核。"""
+"""图节点：召回闸门、调用模型、执行工具、是否继续。
+
+用途：图内只「用记忆」和「回答」。短期/长期写入都在图外 MemoryCurator。
+"""
+
+from __future__ import annotations
 
 from typing import Literal
 
@@ -7,147 +12,87 @@ from langchain_core.runnables import RunnableConfig
 
 from agent_app.deps import Deps, RunContext
 from agent_app.graph.state import AgentState
-from agent_app.guardrails.envelope import finalize_output
-from agent_app.guardrails.limits import check_tool_args
-from agent_app.guardrails.permissions import has_permission
-from agent_app.obs.logging import log_event, prompt_fingerprint
-from agent_app.runtime import reset_scope, set_scope
 
 
-def call_model(
-    state: AgentState,
-    config: RunnableConfig,
-    *,
-    deps: Deps,
-    toolset_names: tuple[str, ...],
-) -> dict:
+def memory_gate(state: AgentState, config: RunnableConfig, *, deps: Deps) -> dict:
+    """开始节点：决定本次要不要把长期记忆拼进 system prompt。
+
+    输入：state.memory_recall（默认 True）、config.configurable.ctx（租户/店铺/会话）。
+    输出：memory_prompt（<memory> 文本或空串）、memory_mode（on/off）。
+    调用方关闭召回：graph.invoke({..., "memory_recall": False}, config)
+    """
+    if not state.get("memory_recall", True):
+        return {"memory_prompt": "", "memory_mode": "off", "memory_recall": False}
+
     ctx = _ctx(config)
-    tools = _allowed_tools(deps, ctx, toolset_names)
-    payload = [SystemMessage(content=deps.settings.system_prompt), *state["messages"]]
-    log_event(
-        trace_id=ctx.request_id,
-        tenant=ctx.tenant_id,
-        node="agent",
-        tool=None,
-        ok=True,
-        **prompt_fingerprint(deps.settings.system_prompt),
-        bound_tools=[item.name for item in tools],
-        role=ctx.role,
-    )
-    model = deps.model.bind_tools(list(tools)) if tools else deps.model
-    ai_message = model.invoke(payload)
+    block = deps.memory.recall_block(ctx)
+    return {
+        "memory_prompt": block,
+        "memory_mode": "on" if block else "off",
+        "memory_recall": True,
+    }
+
+
+def call_model(state: AgentState, config: RunnableConfig, *, deps: Deps) -> dict:
+    """用途：调大模型。输入：system + 窗口历史 + 本轮 messages。输出：一条 AIMessage（可能带 tool_calls）。"""
+    ctx = _ctx(config)
+    system = deps.settings.system_prompt
+    block = state.get("memory_prompt") or ""
+    if block:
+        system = f"{system.rstrip()}\n\n{block}"
+
+    payload = [
+        SystemMessage(content=system),
+        *deps.memory.messages_for_model(ctx, list(state["messages"])),
+    ]
+    ai_message = deps.model.bind_tools(deps.tools).invoke(payload)
     return {"messages": [ai_message]}
 
 
-def call_tools(
-    state: AgentState,
-    config: RunnableConfig,
-    *,
-    deps: Deps,
-    toolset_names: tuple[str, ...],
-) -> dict:
-    ctx = _ctx(config)
+def call_tools(state: AgentState, deps: Deps) -> dict:
+    """用途：执行模型点名的工具。输入：最后一条 AIMessage.tool_calls。输出：对应 ToolMessage 列表。"""
     last = state["messages"][-1]
     messages: list[ToolMessage] = []
-    tokens = set_scope(deps, ctx)
-    try:
-        for call in getattr(last, "tool_calls", None) or []:
-            name = call["name"]
-            call_id = call["id"]
-            args = call.get("args") or {}
-            messages.append(_run_one_tool(name, call_id, args, deps, ctx, toolset_names))
-    finally:
-        reset_scope(tokens)
+    for call in getattr(last, "tool_calls", None) or []:
+        name = call["name"]
+        call_id = call["id"]
+        tool = deps.tool_map.get(name)
+        if tool is None:
+            messages.append(
+                ToolMessage(
+                    content=f"错误：未知工具 {name}",
+                    tool_call_id=call_id,
+                    name=name,
+                    status="error",
+                )
+            )
+            continue
+        try:
+            result = tool.invoke(call.get("args") or {})
+        except Exception as exc:  # noqa: BLE001
+            messages.append(
+                ToolMessage(
+                    content=f"错误：{exc}",
+                    tool_call_id=call_id,
+                    name=name,
+                    status="error",
+                )
+            )
+            continue
+        messages.append(ToolMessage(content=str(result), tool_call_id=call_id, name=name))
     return {"messages": messages}
 
 
 def should_continue(state: AgentState) -> Literal["tools", "end"]:
+    """用途：有 tool_calls 则去 tools，否则结束。输入：最后一条消息。输出：tools 或 end。"""
     last = state["messages"][-1]
     if isinstance(last, AIMessage) and last.tool_calls:
         return "tools"
     return "end"
 
 
-def _run_one_tool(
-    name: str,
-    call_id: str,
-    args: dict,
-    deps: Deps,
-    ctx: RunContext,
-    toolset_names: tuple[str, ...],
-) -> ToolMessage:
-    allowed_names = {item.name for item in _allowed_tools(deps, ctx, toolset_names)}
-    if name not in deps.tool_map:
-        return ToolMessage(
-            content=f"错误：未知工具 {name}",
-            tool_call_id=call_id,
-            name=name,
-            status="error",
-        )
-    if name not in allowed_names or not has_permission(ctx.permissions, name):
-        log_event(
-            "error",
-            trace_id=ctx.request_id,
-            tenant=ctx.tenant_id,
-            node="tools",
-            tool=name,
-            ok=False,
-            error="forbidden",
-        )
-        return ToolMessage(
-            content=f"错误：无权调用工具 {name}",
-            tool_call_id=call_id,
-            name=name,
-            status="error",
-        )
-    limit_error = check_tool_args(name, args, deps.settings)
-    if limit_error:
-        return ToolMessage(
-            content=limit_error,
-            tool_call_id=call_id,
-            name=name,
-            status="error",
-        )
-    tool = deps.tool_map[name]
-    try:
-        raw = tool.invoke(args)
-        content = finalize_output(name, raw, deps.settings)
-        log_event(
-            trace_id=ctx.request_id,
-            tenant=ctx.tenant_id,
-            node="tools",
-            tool=name,
-            ok=True,
-        )
-        return ToolMessage(content=content, tool_call_id=call_id, name=name)
-    except Exception as exc:
-        log_event(
-            "error",
-            trace_id=ctx.request_id,
-            tenant=ctx.tenant_id,
-            node="tools",
-            tool=name,
-            ok=False,
-            error=type(exc).__name__,
-        )
-        return ToolMessage(
-            content=f"错误：{exc}",
-            tool_call_id=call_id,
-            name=name,
-            status="error",
-        )
-
-
-def _allowed_tools(deps: Deps, ctx: RunContext, toolset_names: tuple[str, ...]):
-    tools = []
-    for group in toolset_names:
-        for item in deps.toolsets.get(group, ()):
-            if has_permission(ctx.permissions, item.name):
-                tools.append(item)
-    return tools
-
-
 def _ctx(config: RunnableConfig) -> RunContext:
+    """从 config.configurable.ctx 取出本轮身份。缺少则报错。"""
     try:
         return config["configurable"]["ctx"]
     except (KeyError, TypeError) as exc:

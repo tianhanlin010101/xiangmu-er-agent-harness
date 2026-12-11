@@ -1,4 +1,9 @@
-"""计算器与当前时间。不依赖 LangGraph。"""
+"""内置工具：算术与当前时间。不依赖 LangGraph。
+
+用途：模型需要算数或问「现在几点」时调用，避免瞎猜。
+输入：calculator 收纯算术表达式字符串；now 无参数。
+输出：字符串结果；非法输入以「错误：」开头。
+"""
 
 import ast
 import operator
@@ -41,6 +46,7 @@ _UNARY = {
 
 
 def _eval_node(node: ast.AST):
+    """用途：只计算数字与四则/幂/取余。输入：AST 节点。输出：int/float，其它抛错。"""
     if isinstance(node, ast.Expression):
         return _eval_node(node.body)
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
@@ -54,7 +60,7 @@ def _eval_node(node: ast.AST):
 
 @tool
 def calculator(expression: str) -> str:
-    """支持四则运算、幂、取余，输入必须是纯算术表达式。"""
+    """用途：安全四则运算。输入：expression 如 12*(3+4)。输出：结果字符串或「错误：…」。"""
     try:
         tree = ast.parse(expression, mode="eval")
         value = _eval_node(tree)
@@ -71,8 +77,9 @@ def calculator(expression: str) -> str:
 
 @tool
 def now() -> str:
-    """用于回答现在几点或今天几号。"""
+    """用途：本机当前时间。输入：无。输出：YYYY-MM-DD HH:MM:SS。"""
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+# 用途：图 bind_tools 用的工具列表。输入：无。输出：(calculator, now)。
 BUILTIN_TOOLS: tuple[BaseTool, ...] = (calculator, now)

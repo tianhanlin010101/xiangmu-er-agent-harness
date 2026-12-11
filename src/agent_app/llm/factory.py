@@ -1,4 +1,9 @@
-"""全项目唯一认 provider 的地方。"""
+"""构造对话模型。全项目只在这里认 LLM_PROVIDER。
+
+用途：按 Settings 生成 ChatOpenAI（DeepSeek 兼容接口）。
+输入：Settings（模型名、base_url、api_key、超时）。
+输出：BaseChatModel。reasoner 类模型会拒绝（工具调用不稳定）。
+"""
 
 from langchain_core.language_models import BaseChatModel
 from langchain_openai import ChatOpenAI
@@ -7,6 +12,7 @@ from agent_app.config import Settings
 
 
 def make_model(settings: Settings) -> BaseChatModel:
+    """用途：创建模型客户端。输入：Settings。输出：可 bind_tools 的 Chat 模型。"""
     if settings.llm_provider != "deepseek":
         raise ValueError(
             f"不支持的 llm_provider: {settings.llm_provider}，目前只接受 deepseek"
