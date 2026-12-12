@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from langchain_core.messages import HumanMessage, ToolMessage
 
-from agent_app.semantic.executor import ROW_LIMIT
+from agent_app.semantic.presentation import metric_fields, metric_fields_in_text
 
 if TYPE_CHECKING:
     from agent_app.semantic.layer import SemanticLayer
@@ -73,20 +73,8 @@ def _current_turn(messages: list) -> list:
 
 
 def _payload_in_answer(answer: str, item: dict) -> bool:
-    """正文已含该 payload 的 ID、定义、时间、结果时，不再追加卡片。"""
-    metric_id = str(item.get("metric_id") or "")
-    definition = str(item.get("definition") or "")
-    time_range = str(item.get("time_range") or "")
-    if not metric_id or metric_id not in answer:
-        return False
-    if definition and definition not in answer:
-        return False
-    if time_range and time_range not in answer:
-        return False
-    result = _result_line(item.get("rows"))
-    if result and result not in answer:
-        return False
-    return True
+    """正文已含该 payload 的 ID、定义、时间、结果、截断提示时，不再追加卡片。"""
+    return metric_fields_in_text(answer, item)
 
 
 def _dedup(payloads: list[dict]) -> list[dict]:
@@ -111,27 +99,13 @@ def _render_card(payloads: list[dict], *, semantics, extra: int) -> str:
 
 
 def _render_item(payload: dict, semantics) -> list[str]:
-    metric_id = str(payload["metric_id"])
-    name = _metric_name(metric_id, semantics)
-    head = f"- 指标：{name}（{metric_id}）" if name else f"- 指标：{metric_id}"
-    lines = [head]
-    result = _result_line(payload.get("rows"))
-    if result:
-        lines.append(f"  结果：{result}")
-    definition = str(payload.get("definition") or "").strip()
-    if definition:
-        lines.append(f"  定义：{definition}")
-    time_range = str(payload.get("time_range") or "").strip()
-    if time_range:
-        lines.append(f"  时间：{time_range}")
-    note = _join_caveats(payload.get("caveats"))
-    if note:
-        lines.append(f"  注意：{note}")
-    source = _source_line(payload.get("provenance"))
-    if source:
-        lines.append(f"  来源：{source}")
-    if payload.get("truncated"):
-        lines.append(f"  结果已截断（最多 {ROW_LIMIT} 行）")
+    data = dict(payload)
+    if not str(data.get("name") or "").strip():
+        data["name"] = _metric_name(str(data.get("metric_id") or ""), semantics)
+    lines: list[str] = []
+    for index, (label, value) in enumerate(metric_fields(data)):
+        prefix = "- " if index == 0 else "  "
+        lines.append(f"{prefix}{label}：{value}")
     return lines
 
 
@@ -142,55 +116,6 @@ def _metric_name(metric_id: str, semantics) -> str:
     if metric is None:
         return ""
     return (metric.name or "").strip()
-
-
-def _result_line(rows) -> str | None:
-    if not isinstance(rows, list) or not rows:
-        return None
-    if len(rows) == 1:
-        row = rows[0]
-        if isinstance(row, dict) and "value" in row:
-            return _fmt_number(row["value"])
-        return "1 行"
-    return f"共 {len(rows)} 行"
-
-
-def _fmt_number(value) -> str:
-    if isinstance(value, bool):
-        return str(value)
-    if isinstance(value, int):
-        return f"{value:,}"
-    if isinstance(value, float):
-        if value.is_integer():
-            return f"{int(value):,}"
-        return f"{value:,.2f}"
-    return str(value)
-
-
-def _join_caveats(caveats) -> str:
-    if isinstance(caveats, str):
-        return caveats.strip()
-    if isinstance(caveats, list):
-        return "；".join(str(item).strip() for item in caveats if str(item).strip())
-    return ""
-
-
-def _source_line(provenance) -> str | None:
-    if not isinstance(provenance, dict):
-        return None
-    tables = provenance.get("source_tables") or []
-    if isinstance(tables, list):
-        table_text = "、".join(str(item) for item in tables if item)
-    else:
-        table_text = str(tables).strip()
-    who = str(provenance.get("confirmed_by") or "").strip()
-    if table_text and who:
-        return f"{table_text}（{who} 确认）"
-    if table_text:
-        return table_text
-    if who:
-        return f"{who} 确认"
-    return None
 
 
 def _parse_json(content) -> dict | None:

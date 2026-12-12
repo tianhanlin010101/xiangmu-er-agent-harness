@@ -84,3 +84,14 @@ def test_answer_metric_on_model_error_still_has_block() -> None:
     assert "回答生成失败" in text
     assert "revenue.signed" in text
     assert "结果：7,800" in text
+
+
+def test_answer_metric_appends_truncated_warning() -> None:
+    state = {
+        "messages": [HumanMessage(content="签收收入")],
+        "metric_result": {**SIGNED, "truncated": True},
+    }
+    out = answer_metric(state, CONFIG, deps=_deps(VerboseModel()))
+    text = out["messages"][-1].content
+    assert "结果已截断（最多 " in text
+    assert "警告：" in text

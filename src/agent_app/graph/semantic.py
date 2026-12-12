@@ -17,6 +17,7 @@ from agent_app.deps import Deps, RunContext
 from agent_app.graph.state import AgentState
 from agent_app.semantic.models import Metric, MetricCandidate
 from agent_app.semantic.periods import parse_period, resolve_period
+from agent_app.semantic.presentation import metric_fields_in_text, render_metric_block
 from agent_app.semantic.resolver import difference
 
 SEMANTIC_ANSWER_PROMPT = """你是数据助手。只能根据下面的认证指标结果回答，不得编造。
@@ -67,86 +68,11 @@ def _text(content) -> str:
     return str(content or "")
 
 
-def _fmt_number(value) -> str:
-    if isinstance(value, bool):
-        return str(value)
-    if isinstance(value, int):
-        return f"{value:,}"
-    if isinstance(value, float):
-        if value.is_integer():
-            return f"{int(value):,}"
-        return f"{value:,.2f}"
-    return str(value)
-
-
-def _result_line(result: dict) -> str:
-    rows = result.get("rows")
-    if not isinstance(rows, list) or not rows:
-        return "无数据"
-    if len(rows) == 1:
-        row = rows[0]
-        if isinstance(row, dict) and "value" in row:
-            return _fmt_number(row["value"])
-        return "1 行"
-    return f"共 {len(rows)} 行"
-
-
-def _metric_block(result: dict) -> str:
-    """用途：把认证口径钉成固定几行。输入：metric_result。输出：不含项目符号的纯文本。"""
-    metric_id = str(result.get("metric_id") or "")
-    name = str(result.get("name") or metric_id)
-    definition = str(result.get("definition") or "")
-    time_range = str(result.get("time_range") or "")
-    lines = [
-        f"口径：{name}（{metric_id}）",
-        f"结果：{_result_line(result)}",
-        f"定义：{definition}",
-    ]
-    if time_range:
-        lines.append(f"时间：{time_range}")
-    caveats = result.get("caveats")
-    if isinstance(caveats, list):
-        note = "；".join(str(item).strip() for item in caveats if str(item).strip())
-        if note:
-            lines.append(f"注意：{note}")
-    provenance = result.get("provenance")
-    if isinstance(provenance, dict):
-        tables = provenance.get("source_tables") or []
-        if isinstance(tables, list):
-            table_text = "、".join(str(item) for item in tables if item)
-        else:
-            table_text = str(tables).strip()
-        who = str(provenance.get("confirmed_by") or "").strip()
-        if table_text and who:
-            lines.append(f"来源：{table_text}（{who} 确认）")
-        elif table_text:
-            lines.append(f"来源：{table_text}")
-        elif who:
-            lines.append(f"来源：{who} 确认")
-    return "\n".join(lines)
-
-
-def _already_complete(text: str, result: dict) -> bool:
-    metric_id = str(result.get("metric_id") or "")
-    definition = str(result.get("definition") or "")
-    time_range = str(result.get("time_range") or "")
-    value = _result_line(result)
-    if not metric_id or metric_id not in text:
-        return False
-    if definition and definition not in text:
-        return False
-    if time_range and time_range not in text:
-        return False
-    if value and value not in text:
-        return False
-    return True
-
-
 def _with_metric_block(text: str, result: dict) -> str:
-    """用途：正文缺口径或结果时追加标准块。输入：模型原文 + metric_result。输出：保证含 ID/定义/时间/结果。"""
-    if _already_complete(text, result):
+    """用途：正文缺口径、结果或截断提示时追加标准块。输入：模型原文 + metric_result。"""
+    if metric_fields_in_text(text, result):
         return text
-    block = _metric_block(result)
+    block = render_metric_block(result)
     return f"{text.rstrip()}\n\n{block}".strip()
 
 

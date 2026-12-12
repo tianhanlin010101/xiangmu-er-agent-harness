@@ -108,6 +108,13 @@ def test_truncated_hint() -> None:
     messages = _turn(_payload(truncated=True))
     text = append_metric_card(ANSWER, messages, semantics=_semantics())
     assert f"结果已截断（最多 {ROW_LIMIT} 行）" in text
+    assert "警告：结果已截断" in text
+
+
+def test_empty_rows_shows_no_data() -> None:
+    messages = _turn(_payload(rows=[]))
+    text = append_metric_card(ANSWER, messages, semantics=_semantics())
+    assert "结果：无数据" in text
 
 
 def test_more_than_limit_mentions_extra() -> None:
