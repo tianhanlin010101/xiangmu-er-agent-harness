@@ -30,6 +30,10 @@ class LongTermStore(Protocol):
         """输入：ctx。输出：当前有效条目。"""
         ...
 
+    def has_batch(self, ctx: RunContext, round_to: int) -> bool:
+        """输入：ctx + round_to。输出：该会话是否已有该 round_to 的批次（忽略 session_epoch）。"""
+        ...
+
     def insert_batch(
         self,
         ctx: RunContext,
@@ -70,6 +74,9 @@ class NullLongTermStore:
 
     def load_active(self, ctx: RunContext) -> list[MemoryEntry]:
         return []
+
+    def has_batch(self, ctx: RunContext, round_to: int) -> bool:
+        return False
 
     def insert_batch(
         self,
@@ -122,6 +129,20 @@ class PgLongTermStore:
             _run_sql(conn, (folder / "001_init.sql").read_text(encoding="utf-8"))
             _migrate_existing(conn)
             conn.commit()
+
+    def has_batch(self, ctx: RunContext, round_to: int) -> bool:
+        """用途：补跑前判断。输入：ctx + round_to。输出：同会话是否已有该批次，不看 epoch。"""
+        sql = """
+        SELECT 1 FROM memory_batch
+        WHERE tenant_id = %s AND store_id = %s AND session_id = %s AND round_to = %s
+        LIMIT 1
+        """
+        with self._connect() as conn:
+            row = conn.execute(
+                sql,
+                (ctx.tenant_id, ctx.store_id, ctx.session_id, round_to),
+            ).fetchone()
+        return row is not None
 
     def load_active(self, ctx: RunContext) -> list[MemoryEntry]:
         """用途：召回当前态。输入：ctx。输出：该租户+店铺、superseded 为空的条目。"""

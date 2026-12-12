@@ -53,7 +53,7 @@ class Metric(BaseModel):
 
 
 class MetricCandidate(BaseModel):
-    """用途：find_metric 的一条候选。输入：Metric + 匹配分。输出：给模型看的口径差异。"""
+    """用途：别名匹配到的一条候选。输入：Metric + 匹配分。输出：口径差异。"""
 
     metric_id: str
     name: str

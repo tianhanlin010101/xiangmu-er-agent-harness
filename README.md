@@ -28,11 +28,12 @@ Copy-Item .env.example .env
 ```
 
 - 单次提问只把最终回答打到标准输出。
-- `--verbose` 会逐行打印节点名，例如 `memory_gate`、`semantic_gate`、`agent`、`tools`。
-- 不带问题或使用 `--interactive` 时进入问答，输入 `/exit` 退出。同一进程内、同一 `--session` 保留最近 10 对（1 问 + 1 答为一对）。
+- `--verbose` 打印记忆状态和 `task_id`。
+- 不带问题或使用 `--interactive` 时进入问答，输入 `/exit` 退出。同一 `--session` 保留最近 10 对（1 问 + 1 答为一对）；关机后续聊必须显式传同一个 `--session`。
+- 多口径暂停后进程退出：`python -m agent_app --session S --list-tasks`，再用 `--resume TASK_ID`（可加 `--choice 1`）。交互里 `/tasks`、`/resume`、`/cancel`。管道 stdin 结束时保持 waiting，退出码 0。
 - 单对超过 2000 字符时，用模型浓缩成「原话 + 摘要」再入窗。
-- `--no-memory` 关闭长期记忆读写，只保留窗口。
-- `--no-recall` 只关闭长期记忆召回（仍会写入）；交互中用 `/off`、`/on` 切换，`/status` 查看。
+- `--no-memory` 关闭长期记忆读写，短期窗口照常（有 PG 时短期仍落库）。
+- `--no-recall` 关闭短期窗口和长期记忆注入（仍会写入）；交互中用 `/off`、`/on` 切换，`/status` 查看。
 - `--verbose` 会打印一行记忆状态，例如 `记忆：长期=PG(agent_memory) | 窗口=10 轮 | 注入上限=3000 token | 召回=开`。
 - `--show-memory` 打印当前租户/店铺的长期条目和窗口快照。
 - 未配置 Key 时打印修复指引，退出码为 1，不输出 traceback。
@@ -47,16 +48,19 @@ Copy-Item .env.example .env
 ```
 START → memory_gate → semantic_gate
                          ├─ metric    → metric_query → answer → END
-                         ├─ ambiguous → clarify → END
+                         ├─ ambiguous → clarify → wait_choice ──interrupt──→ apply_choice
+                         │                                              ├─ metric / 再澄清 / refuse
                          ├─ none      → refuse → END
                          └─ general   → agent ⇄ tools → END
 ```
 
-- **短期**：进程内最近 10 轮完整问答（`deque`），超出丢最旧；进程退出即消失。
-- **长期**：按租户/店铺共享。`memory_batch` 只追加每 10 轮的归纳；`memory_entry` 保存当前态，同 key 以时间最新覆盖。换会话仍能召回店铺规矩。
-- **召回**：默认开启，注入上限 3000 token；`memory_recall=False` 或 `--no-recall` 本次不查库，仍会写入。
-- **写入**：图外 `MemoryCurator.after_turn`，图内只有只读的 `memory_gate`。
-- `POSTGRES_DSN` 留空时长期记忆降级为空存储，对话不受影响。
+多口径时图会停在 `wait_choice`，交互里直接回复名称、`metric_id`、序号或「第一个」。`--no-interrupt` 或 `INTERRUPT_ENABLED=false` 时仍是列出候选后结束。默认检查点是进程内 `InMemorySaver`，任务表在内存；`CHECKPOINTER=postgres` 且 `TASK_STORE=postgres` 时，`task_id` 当 `thread_id`，关机后可用 `--session` + `--list-tasks` / `--resume` / `--cancel` 接着选。记忆仍按 `session_id`，完成才写入。启动时 `reconcile_running` 只把当前 `--session` 里残留的 running 标 failed（waiting 不动）；同一会话不要开两个进程。
+
+- **短期**：全部轮次写入 `memory_turn`；内存只保留最近 10 轮。召回先读内存，进程冷启动按 `--session` 从 PG 恢复窗口。不传 `--session` 只保证当前进程。
+- **长期**：按租户/店铺共享。`memory_batch` 只追加每 10 轮的归纳；`memory_entry` 保存当前态，同 key 以时间最新覆盖。换会话仍能召回店铺规矩。满 10 轮写入后若进程中断，下次加载同一会话会补跑归纳。
+- **召回**：默认短期 + 长期；注入上限 3000 token；`memory_recall=False` 或 `--no-recall` 两者都不注入，仍会写入。`/off` 同此。
+- **写入**：图外 `MemoryCurator.after_turn`：短期先 PG 后内存；长期每 10 轮批量。图内只有只读的 `memory_gate`。
+- `POSTGRES_DSN` 留空时短、长期都不落库，进程内窗口仍可用。
 
 ## 语义层
 

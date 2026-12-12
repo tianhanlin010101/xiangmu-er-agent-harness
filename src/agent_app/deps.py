@@ -18,8 +18,10 @@ from langchain_core.tools import BaseTool
 from agent_app.config import Settings
 
 if TYPE_CHECKING:
+    from agent_app.checkpoint.runtime import CheckpointerRuntime
     from agent_app.memory.curator import MemoryCurator
     from agent_app.semantic.layer import SemanticLayer
+    from agent_app.tasks.store import TaskStore
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,8 @@ class Deps:
     tool_map: Mapping[str, BaseTool]
     memory: MemoryCurator
     semantics: SemanticLayer
+    checkpointer: CheckpointerRuntime | None = None
+    task_store: TaskStore | None = None  # build_deps 必填；测试可注入 FakeTaskStore
 
     def __post_init__(self) -> None:
         if not isinstance(self.tools, tuple):

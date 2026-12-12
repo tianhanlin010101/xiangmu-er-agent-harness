@@ -1,4 +1,4 @@
-"""语义硬路由节点：gate / metric_query / answer / clarify / refuse。
+"""语义硬路由节点：gate / metric_query / answer / clarify / wait_choice / apply_choice / refuse。
 
 用途：指标问题不经过 agent 工具。输入：最后一条 HumanMessage + RunContext。
 输出：路由字段；查数时追加 query_metric 的 ToolMessage，供口径卡片识别。
@@ -11,6 +11,7 @@ import uuid
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
+from langgraph.types import interrupt
 
 from agent_app.deps import Deps, RunContext
 from agent_app.graph.state import AgentState
@@ -41,6 +42,8 @@ METRIC_HINTS = (
 )
 MEASURE_HINTS = ("多少", "几", "同比", "环比", "趋势", "统计", "指标", "数据", "查", "算")
 UNSUPPORTED_PERIOD_MESSAGE = "暂不支持该时间口径，目前只支持上月、本月、近 7 天。"
+CANCEL_CHOICES = {"/cancel", "取消", "cancel"}
+FIRST_CHOICES = {"第一个", "第1个", "第一项"}
 
 
 def _ctx(config: RunnableConfig) -> RunContext:
@@ -359,6 +362,95 @@ def clarify(state: AgentState) -> dict:
         + "\n请回复指标名称或 metric_id。"
     )
     return {"messages": [AIMessage(content=text)]}
+
+
+def wait_choice(state: AgentState) -> dict:
+    """用途：澄清后停下等人选。输入：metric_candidates。输出：pending_choice。不写 HumanMessage。"""
+    options = [
+        {
+            "index": index + 1,
+            "metric_id": item["metric_id"],
+            "name": item["name"],
+            "difference": item["difference"],
+        }
+        for index, item in enumerate(state["metric_candidates"])
+    ]
+    choice = interrupt(
+        {
+            "type": "metric_choice",
+            "question": "检测到多个认证口径，请选择一个：",
+            "options": options,
+        }
+    )
+    return {"pending_choice": "" if choice is None else str(choice)}
+
+
+def apply_choice(state: AgentState, *, deps: Deps) -> dict:
+    """用途：在当前候选里匹配 pending_choice。输入：state。输出：semantic_route / metric_id。不改时段。"""
+    choice = str(state.get("pending_choice") or "").strip()
+    candidates = list(state.get("metric_candidates") or [])
+
+    def none(reason: str) -> dict:
+        return {
+            "semantic_route": "none",
+            "semantic_refuse_reason": reason,
+            "pending_choice": "",
+        }
+
+    def metric(metric_id: str) -> dict:
+        return {
+            "semantic_route": "metric",
+            "metric_id": metric_id,
+            "semantic_refuse_reason": "",
+            "pending_choice": "",
+        }
+
+    def ambiguous(items: list[dict]) -> dict:
+        return {
+            "semantic_route": "ambiguous",
+            "metric_candidates": items,
+            "metric_id": "",
+            "semantic_refuse_reason": "",
+            "pending_choice": "",
+        }
+
+    if not choice:
+        return none("没有收到选择，请重新提问并指定指标名称或 metric_id。")
+    if choice.casefold() in CANCEL_CHOICES:
+        return none("已取消选择，没有查询。")
+    if choice.isdigit():
+        index = int(choice) - 1
+        if 0 <= index < len(candidates):
+            return metric(candidates[index]["metric_id"])
+        return none("选择序号超出范围。")
+    if choice in FIRST_CHOICES:
+        if candidates:
+            return metric(candidates[0]["metric_id"])
+        return none("当前没有可选口径。")
+    for item in candidates:
+        if choice in {item["metric_id"], item["name"]}:
+            return metric(item["metric_id"])
+    allowed = {item["metric_id"] for item in candidates}
+    matches = [
+        item
+        for item in deps.semantics.find(choice)
+        if item.status == "certified" and item.metric_id in allowed
+    ]
+    if len(matches) == 1:
+        return metric(matches[0].metric_id)
+    if len(matches) > 1:
+        return ambiguous([item.model_dump() for item in matches])
+    return none("没有在候选口径中匹配到认证指标，请重新提问。")
+
+
+def route_after_clarify(state: AgentState, *, deps: Deps) -> str:
+    if deps.settings.interrupt_enabled and deps.checkpointer is not None:
+        return "wait"
+    return "end"
+
+
+def route_apply(state: AgentState) -> str:
+    return state["semantic_route"]
 
 
 def refuse(state: AgentState) -> dict:

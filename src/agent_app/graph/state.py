@@ -22,3 +22,4 @@ class AgentState(MessagesState):
     metric_id: str
     metric_result: dict
     metric_error: str
+    pending_choice: str  # wait_choice 的 resume 文本；不进 messages

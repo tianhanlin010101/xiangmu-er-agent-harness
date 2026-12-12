@@ -4,5 +4,6 @@ langchain-openai
 pydantic-settings
 python-dotenv
 psycopg[binary,pool]
+langgraph-checkpoint-postgres
 pyyaml
 pytest

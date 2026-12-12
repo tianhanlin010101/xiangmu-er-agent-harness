@@ -19,7 +19,7 @@ def memory_gate(state: AgentState, config: RunnableConfig, *, deps: Deps) -> dic
 
     输入：state.memory_recall（默认 True）、config.configurable.ctx（租户/店铺/会话）。
     输出：memory_prompt（<memory> 文本或空串）、memory_mode（on/off）。
-    调用方关闭召回：graph.invoke({..., "memory_recall": False}, config)
+    调用方关闭召回：graph.invoke({..., "memory_recall": False}, config) 时短期窗口和长期都不注入。
     """
     if not state.get("memory_recall", True):
         return {"memory_prompt": "", "memory_mode": "off", "memory_recall": False}
@@ -43,7 +43,11 @@ def call_model(state: AgentState, config: RunnableConfig, *, deps: Deps) -> dict
 
     payload = [
         SystemMessage(content=system),
-        *deps.memory.messages_for_model(ctx, list(state["messages"])),
+        *deps.memory.messages_for_model(
+            ctx,
+            list(state["messages"]),
+            recall=state.get("memory_recall", True),
+        ),
     ]
     ai_message = deps.model.bind_tools(deps.tools).invoke(payload)
     return {"messages": [ai_message]}

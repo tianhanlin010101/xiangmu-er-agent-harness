@@ -7,7 +7,6 @@ from agent_app.config import Settings
 from agent_app.container import build_deps
 from agent_app.deps import RunContext
 from agent_app.graph.semantic import metric_query, route_metric_result, semantic_gate
-from agent_app.memory.models import Turn
 from agent_app.semantic.executor import FakeRunner, NullRunner
 from agent_app.semantic.layer import SemanticLayer, build_semantic_layer
 from agent_app.semantic.models import Metric, Provenance
@@ -131,9 +130,7 @@ def test_semantic_disabled_is_general() -> None:
 
 def test_period_inherited_from_history() -> None:
     deps = _deps()
-    deps.memory.short_term.add(
-        CTX.session_id, Turn(human="本月收入多少", ai="请选择一个口径")
-    )
+    deps.memory.record_turn(CTX, "本月收入多少", "请选择一个口径")
     out = _gate("签收收入", deps=deps)
     assert out["semantic_route"] == "metric"
     assert out["semantic_period"] == "this_month"

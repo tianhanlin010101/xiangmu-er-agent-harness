@@ -1,9 +1,8 @@
 """命令行入口：单次问答或同一会话多轮。
 
-用途：把用户问题送进 react 图，打印回答后再写记忆。
-输入：问题文本、--session/--tenant/--store、召回开关。
-输出：stdout 上的回答（查过指标时追加口径卡片）；副作用是短期入窗、满 10 轮写长期库。
-流程：graph.invoke → 口径卡片 → print → MemoryCurator.after_turn
+用途：把用户问题送进 TaskRunner；waiting 可跨进程 --resume。
+输入：问题文本、--session/--tenant/--store、召回开关、任务命令。
+输出：stdout 上的回答（查过指标时追加口径卡片）；完成才写记忆。
 """
 
 from __future__ import annotations
@@ -14,7 +13,6 @@ import sys
 import uuid
 from urllib.parse import urlparse
 
-from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphRecursionError
 
 from agent_app.answer import append_metric_card
@@ -22,6 +20,7 @@ from agent_app.config import load_settings
 from agent_app.container import build_deps
 from agent_app.deps import Deps, RunContext
 from agent_app.factory import AgentFactory
+from agent_app.tasks.runner import TaskOutcome, TaskRunner, interrupt_payload
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -35,10 +34,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     logging.getLogger("agent_app").setLevel(logging.DEBUG if args.verbose else logging.WARNING)
 
+    deps = None
     try:
         settings = load_settings()
         if args.no_memory:
             settings = settings.model_copy(update={"memory_enabled": False})
+        if args.no_interrupt:
+            settings = settings.model_copy(update={"interrupt_enabled": False})
         deps = build_deps(settings)
     except (RuntimeError, ValueError) as exc:
         print(str(exc))
@@ -51,10 +53,24 @@ def main(argv: list[str] | None = None) -> int:
         request_id=uuid.uuid4().hex,
         operator_id=args.operator,
     )
+    try:
+        return _run(deps, ctx, args)
+    finally:
+        if deps is not None and deps.checkpointer is not None:
+            deps.checkpointer.close()
+
+
+def _run(deps: Deps, ctx: RunContext, args) -> int:
+    if deps.task_store is not None and deps.task_store.available:
+        deps.task_store.reconcile_running(ctx)
     _print_memory_status(deps, verbose=args.verbose, recall=not args.no_recall)
 
     if args.show_memory:
         return _show_memory(deps, ctx)
+    if args.list_tasks:
+        return _list_tasks(deps, ctx)
+    if args.cancel:
+        return _cancel_task(deps, ctx, args.cancel)
 
     import agent_app.graph.builder  # noqa: F401
 
@@ -64,11 +80,12 @@ def main(argv: list[str] | None = None) -> int:
         print(str(exc))
         return 1
 
+    runner = TaskRunner(graph, deps)
+    if args.resume:
+        return _resume_cli(runner, deps, ctx, args)
     if args.interactive or not args.question:
-        return _repl(graph, deps, ctx, args.verbose, recall=not args.no_recall)
-    return _run_question(
-        graph, deps, ctx, args.question, args.verbose, recall=not args.no_recall
-    )
+        return _repl(runner, deps, ctx, args)
+    return _run_question(runner, deps, ctx, args.question, args)
 
 
 def _use_utf8_when_piped() -> None:
@@ -82,16 +99,20 @@ def _parser() -> argparse.ArgumentParser:
     """用途：定义 CLI 参数。输入：无。输出：ArgumentParser。"""
     parser = argparse.ArgumentParser(
         prog="python -m agent_app",
-        description="单智能体 ReAct。同一 --session 才有多轮窗口记忆。",
+        description="单智能体 ReAct。关机后接着聊必须传同一 --session。",
     )
     parser.add_argument("question", nargs="?", help="要询问的问题")
     parser.add_argument("--interactive", action="store_true", help="多轮问答，输入 /exit 退出")
     parser.add_argument(
         "--verbose",
         action="store_true",
-        help="打印节点名（memory_gate、semantic_gate、metric_query、answer、agent、tools）",
+        help="打印记忆状态与 task_id",
     )
-    parser.add_argument("--session", default="", help="会话 ID，多轮复用同一 ID")
+    parser.add_argument(
+        "--session",
+        default="",
+        help="会话 ID；多轮和关机后续聊必须复用同一 ID（不传则仅当前进程有效）",
+    )
     parser.add_argument("--tenant", default="demo", help="租户 ID，长期记忆隔离")
     parser.add_argument("--store", default="store-1", help="店铺 ID，长期记忆隔离")
     parser.add_argument("--operator", default="cli", help="操作人 ID")
@@ -103,9 +124,22 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-recall",
         action="store_true",
-        help="本次不召回长期记忆（仍会写入）；交互中可用 /off、/on 切换",
+        help="本次不注入短期窗口和长期记忆（仍会写入）；交互中可用 /off、/on 切换",
     )
     parser.add_argument("--show-memory", action="store_true", help="打印长期记忆和短期窗口快照")
+    parser.add_argument(
+        "--no-interrupt",
+        action="store_true",
+        help="关闭多口径暂停；退回列候选后结束",
+    )
+    parser.add_argument(
+        "--list-tasks",
+        action="store_true",
+        help="列出当前会话 waiting/running 任务",
+    )
+    parser.add_argument("--resume", default="", metavar="TASK_ID", help="恢复 waiting 任务")
+    parser.add_argument("--cancel", default="", metavar="TASK_ID", help="取消 waiting 任务")
+    parser.add_argument("--choice", default="", help="非交互恢复时的选择，例如 1")
     return parser
 
 
@@ -156,29 +190,77 @@ def _show_memory(deps: Deps, ctx: RunContext) -> int:
     return 0
 
 
-def _repl(graph, deps, ctx: RunContext, verbose: bool, recall: bool = True) -> int:
+def _list_tasks(deps: Deps, ctx: RunContext) -> int:
+    """用途：--list-tasks。输入：当前会话。输出：waiting/running 列表。"""
+    if deps.task_store is None:
+        print("任务表不可用")
+        return 1
+    tasks = deps.task_store.list(ctx, ("waiting", "running"))
+    if not tasks:
+        print("没有 waiting / running 任务")
+        return 0
+    for task in tasks:
+        print(f"{task.status}\t{task.task_id}\t{task.question}")
+    return 0
+
+
+def _cancel_task(deps: Deps, ctx: RunContext, task_id: str) -> int:
+    import agent_app.graph.builder  # noqa: F401
+
+    try:
+        graph = AgentFactory.create("react", deps)
+        TaskRunner(graph, deps).cancel(ctx, task_id)
+    except (RuntimeError, ValueError) as exc:
+        print(str(exc))
+        return 1
+    print(f"已取消 {task_id}")
+    return 0
+
+
+def _repl(runner: TaskRunner, deps: Deps, ctx: RunContext, args) -> int:
     """用途：交互多轮。输入：同一 session。输出：每轮回答；/off /on 只改召回不改写入。"""
+    recall = not args.no_recall
     print(f"会话 {ctx.session_id}。输入问题，/exit 退出。")
-    print("命令：/off 关闭长期记忆召回，/on 恢复，/exit 退出。")
+    print("命令：/off /on /status /tasks /resume <id> /cancel <id> /exit")
     while True:
         try:
             question = input("> ")
         except (EOFError, KeyboardInterrupt):
             print()
             return 0
-        command = question.strip().lower()
-        if command == "/exit":
+        command = question.strip()
+        lowered = command.lower()
+        if lowered == "/exit":
             return 0
-        if command == "/off":
+        if lowered == "/off":
             recall = False
-            print("已关闭长期记忆召回（本轮起不注入，仍会写入；/on 恢复）")
+            print("已关闭短期+长期召回（本轮起不注入，仍会写入；/on 恢复）")
             continue
-        if command == "/on":
+        if lowered == "/on":
             recall = True
-            print("已开启长期记忆召回")
+            print("已开启短期+长期召回")
             continue
-        if command == "/status":
+        if lowered == "/status":
             print(f"召回={'开' if recall else '关'}，窗口={len(deps.memory.history(ctx))} 轮")
+            continue
+        if lowered == "/tasks":
+            _list_tasks(deps, ctx)
+            continue
+        if lowered.startswith("/resume"):
+            parts = command.split()
+            if len(parts) < 2:
+                print("用法：/resume <task_id> [选择]")
+                continue
+            choice = parts[2] if len(parts) > 2 else ""
+            fake = argparse.Namespace(choice=choice, verbose=args.verbose, no_recall=not recall)
+            _resume_cli(runner, deps, ctx, fake, task_id=parts[1], prompt=True)
+            continue
+        if lowered.startswith("/cancel"):
+            parts = command.split()
+            if len(parts) < 2:
+                print("用法：/cancel <task_id>")
+                continue
+            _cancel_task(deps, ctx, parts[1])
             continue
         if not question.strip():
             continue
@@ -189,97 +271,150 @@ def _repl(graph, deps, ctx: RunContext, verbose: bool, recall: bool = True) -> i
             request_id=uuid.uuid4().hex,
             operator_id=ctx.operator_id,
         )
-        _run_question(graph, deps, ctx, question, verbose, recall=recall)
+        args.no_recall = not recall
+        _run_question(runner, deps, ctx, question, args)
     return 0
 
 
-def _run_question(
-    graph,
-    deps: Deps,
-    ctx: RunContext,
-    question: str,
-    verbose: bool,
-    recall: bool = True,
-) -> int:
-    """用途：问一轮并写记忆。输入：问题。输出：打印回答后 after_turn；死循环则退出码 2。"""
+def _run_question(runner: TaskRunner, deps: Deps, ctx: RunContext, question: str, args) -> int:
+    """用途：问一轮。waiting 时 TTY 可接着选；管道则保持等待退出 0。"""
     try:
-        text, messages = _answer(graph, deps, ctx, question, verbose, recall=recall)
+        outcome = runner.start(ctx, question, recall=not args.no_recall)
     except GraphRecursionError:
         print(f"已达最大步数 {deps.settings.agent_max_steps}，可能存在工具调用死循环")
         return 2
-
-    shown = (
-        append_metric_card(text, messages, semantics=deps.semantics)
-        if deps.settings.answer_card_enabled
-        else text
+    except RuntimeError as exc:
+        print(str(exc))
+        return 1
+    return _finish_outcome(
+        runner, deps, ctx, outcome, args, prompt=sys.stdin.isatty(), consume_choice=True
     )
+
+
+def _resume_cli(
+    runner: TaskRunner,
+    deps: Deps,
+    ctx: RunContext,
+    args,
+    *,
+    task_id: str = "",
+    prompt: bool | None = None,
+) -> int:
+    task_id = task_id or args.resume
+    task = deps.task_store.get(ctx, task_id) if deps.task_store is not None else None
+    if task is None or task.status != "waiting":
+        print("任务不存在或不在等待状态")
+        return 1
+    _print_waiting_task(task)
+    choice = (getattr(args, "choice", "") or "").strip()
+    allow_prompt = sys.stdin.isatty() if prompt is None else prompt
+    if not choice:
+        if not allow_prompt:
+            print(f"已保持等待 task_id={task_id}")
+            return 0
+        try:
+            choice = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            print(f"已保持等待 task_id={task_id}")
+            return 0
+        if not choice:
+            print(f"已保持等待 task_id={task_id}")
+            return 0
+    try:
+        outcome = runner.resume(ctx, task_id, choice)
+    except GraphRecursionError:
+        print(f"已达最大步数 {deps.settings.agent_max_steps}，可能存在工具调用死循环")
+        return 2
+    except RuntimeError as exc:
+        print(str(exc))
+        return 1
+    return _finish_outcome(
+        runner, deps, ctx, outcome, args, prompt=allow_prompt, consume_choice=False
+    )
+
+
+def _finish_outcome(
+    runner: TaskRunner,
+    deps: Deps,
+    ctx: RunContext,
+    outcome: TaskOutcome,
+    args,
+    *,
+    prompt: bool,
+    consume_choice: bool = True,
+) -> int:
+    first_choice = (getattr(args, "choice", "") or "").strip() if consume_choice else ""
+    while outcome.status == "waiting":
+        _print_interrupt(outcome)
+        selected = first_choice
+        first_choice = ""
+        if not selected:
+            if not prompt:
+                print(f"已保持等待 task_id={outcome.task_id}")
+                return 0
+            try:
+                selected = input("> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                print(f"已保持等待 task_id={outcome.task_id}")
+                return 0
+            if not selected:
+                print(f"已保持等待 task_id={outcome.task_id}")
+                return 0
+        try:
+            outcome = runner.resume(ctx, outcome.task_id, selected)
+        except GraphRecursionError:
+            print(f"已达最大步数 {deps.settings.agent_max_steps}，可能存在工具调用死循环")
+            return 2
+        except RuntimeError as exc:
+            print(str(exc))
+            return 1
+    return _print_completed(deps, outcome, verbose=getattr(args, "verbose", False))
+
+
+def _print_completed(deps: Deps, outcome: TaskOutcome, *, verbose: bool) -> int:
+    if outcome.status != "completed":
+        if outcome.text:
+            print(outcome.text)
+        else:
+            print(f"任务 {outcome.status}：{outcome.task_id}")
+        return 0
+    shown = (
+        append_metric_card(outcome.text, outcome.messages, semantics=deps.semantics)
+        if deps.settings.answer_card_enabled
+        else outcome.text
+    )
+    if verbose:
+        print(f"task_id={outcome.task_id}")
     print(shown)
-    # 图已经结束，记忆更新放在图外；卡片只用于展示，不写入 messages。
-    deps.memory.after_turn(ctx, messages)
     return 0
 
 
-def _answer(
-    graph,
-    deps: Deps,
-    ctx: RunContext,
-    question: str,
-    verbose: bool,
-    recall: bool = True,
-) -> tuple[str, list]:
-    """用途：跑图。输入：问题 + memory_recall。输出：(回答文本, 本轮 messages)。"""
-    payload = {"messages": [HumanMessage(content=question)], "memory_recall": recall}
-    config = {
-        "configurable": {"ctx": ctx, "thread_id": ctx.session_id},
-        "recursion_limit": deps.settings.agent_max_steps,
-    }
-    if verbose:
-        collected = [payload["messages"][0]]
-        last_message = None
-        for chunk in graph.stream(payload, config, stream_mode="updates"):
-            for node_name, update in chunk.items():
-                mode = update.get("memory_mode") if isinstance(update, dict) else None
-                print(f"{node_name}({mode})" if mode else node_name)
-                messages = update.get("messages") if isinstance(update, dict) else None
-                if messages:
-                    collected.extend(messages)
-                    last_message = messages[-1]
-        text = "(模型未返回内容)" if last_message is None else _extract_text(last_message)
-        return text, collected
-
-    result = graph.invoke(payload, config)
-    messages = list(result["messages"])
-    return _extract_text(messages[-1]), messages
+def _print_interrupt(outcome: TaskOutcome) -> None:
+    payload = interrupt_payload(outcome.interrupt) if outcome.interrupt is not None else {}
+    if not isinstance(payload, dict):
+        print(payload)
+        print(f"task_id={outcome.task_id}")
+        return
+    print(payload.get("question") or "请选择一个口径：")
+    for option in payload.get("options") or []:
+        print(
+            f"  {option.get('index')}. {option.get('name')}"
+            f"（{option.get('metric_id')}）：{option.get('difference')}"
+        )
+    print(f"task_id={outcome.task_id}")
 
 
-def _extract_text(message) -> str:
-    """用途：从 AIMessage 取可见正文。输入：一条消息。输出：字符串。"""
-    content = getattr(message, "content", "")
-    text = _content_to_text(content)
-    if text:
-        return text
-    extra = getattr(message, "additional_kwargs", None) or {}
-    reasoning = getattr(message, "reasoning_content", None) or extra.get("reasoning_content")
-    if reasoning and str(reasoning).strip():
-        return str(reasoning).strip()
-    return "(模型未返回内容)"
-
-
-def _content_to_text(content) -> str:
-    """用途：content 可能是 str 或多模态块。输入：content。输出：拼好的纯文本。"""
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts: list[str] = []
-        for block in content:
-            if isinstance(block, str):
-                parts.append(block)
-            elif isinstance(block, dict):
-                parts.append(str(block.get("text") or block.get("content") or ""))
-        return "".join(parts).strip()
-    return str(content).strip()
+def _print_waiting_task(task) -> None:
+    payload = task.interrupt_payload or {}
+    print(payload.get("question") or "请选择一个口径：")
+    for option in payload.get("options") or []:
+        print(
+            f"  {option.get('index')}. {option.get('name')}"
+            f"（{option.get('metric_id')}）：{option.get('difference')}"
+        )
+    print(f"task_id={task.task_id}")
 
 
 if __name__ == "__main__":

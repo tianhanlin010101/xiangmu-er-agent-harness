@@ -6,6 +6,7 @@
 """
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic import SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -52,6 +53,11 @@ class Settings(BaseSettings):
     semantic_enabled: bool = True
     semantic_dir: str = ""  # 空则用包内 semantic/metrics
     answer_card_enabled: bool = True  # 回答后是否追加口径卡片
+    checkpointer: Literal["memory", "postgres", "none"] = "memory"
+    interrupt_enabled: bool = True  # 多口径是否在 wait_choice 暂停
+    checkpoint_dsn: str = ""  # 空则用 postgres_dsn
+    checkpoint_schema: str = "langgraph"
+    task_store: Literal["postgres", "none"] = "none"
 
     @model_validator(mode="after")
     def _check(self):
@@ -78,6 +84,10 @@ class Settings(BaseSettings):
             raise ValueError("mem_inject_tokens 必须 >= 50")
         if self.mem_max_entries < 1:
             raise ValueError("mem_max_entries 必须 >= 1")
+        if self.checkpointer == "postgres" and self.task_store != "postgres":
+            raise ValueError("checkpointer=postgres 时必须启用 task_store=postgres")
+        if self.task_store == "postgres" and self.checkpointer != "postgres":
+            raise ValueError("task_store=postgres 时必须启用 checkpointer=postgres")
         return self
 
 

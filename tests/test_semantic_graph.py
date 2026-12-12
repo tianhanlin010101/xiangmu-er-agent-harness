@@ -29,7 +29,12 @@ class FakeModel:
 
 
 def _deps():
-    settings = Settings(llm_api_key="sk-test", postgres_dsn="", memory_enabled=False)
+    settings = Settings(
+        llm_api_key="sk-test",
+        postgres_dsn="",
+        memory_enabled=False,
+        interrupt_enabled=False,
+    )
     deps = build_deps(settings, model=FakeModel())
     layer = build_semantic_layer(
         settings, runner=FakeRunner([{"month": "2026-11-01", "value": 7800}])
@@ -46,7 +51,7 @@ def _invoke(deps, text: str, monkeypatch=None):
     graph = build_react(deps)
     return graph.invoke(
         {"messages": [HumanMessage(content=text)], "memory_recall": False},
-        {"configurable": {"ctx": CTX}, "recursion_limit": 8},
+        {"configurable": {"ctx": CTX, "thread_id": CTX.session_id}, "recursion_limit": 8},
     )
 
 

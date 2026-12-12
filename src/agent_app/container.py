@@ -9,13 +9,16 @@ from __future__ import annotations
 
 from types import MappingProxyType
 
+from agent_app.checkpoint.runtime import build_checkpointer
 from agent_app.config import Settings, load_settings
 from agent_app.deps import Deps
 from agent_app.llm.factory import make_model
 from agent_app.memory.curator import MemoryCurator
 from agent_app.memory.long_term import build_store
 from agent_app.memory.short_term import ShortTermMemory
+from agent_app.memory.short_term_store import build_short_store
 from agent_app.semantic.layer import build_semantic_layer
+from agent_app.tasks.store import build_task_store
 from agent_app.tools.builtin import BUILTIN_TOOLS
 
 
@@ -31,6 +34,7 @@ def build_deps(settings: Settings | None = None, model=None) -> Deps:
         store=build_store(resolved.postgres_dsn),
         model=resolved_model,
         short_term=ShortTermMemory(resolved.window_turns),
+        short_store=build_short_store(resolved.postgres_dsn),
     )
     return Deps(
         settings=resolved,
@@ -39,4 +43,6 @@ def build_deps(settings: Settings | None = None, model=None) -> Deps:
         tool_map=tool_map,
         memory=memory,
         semantics=semantics,
+        checkpointer=build_checkpointer(resolved),
+        task_store=build_task_store(resolved),
     )

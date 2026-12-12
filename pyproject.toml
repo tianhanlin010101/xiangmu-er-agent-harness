@@ -14,6 +14,7 @@ dependencies = [
     "pydantic-settings",
     "python-dotenv",
     "psycopg[binary,pool]",
+    "langgraph-checkpoint-postgres",
     "pyyaml",
 ]
 
@@ -24,7 +25,12 @@ dev = ["pytest"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-agent_app = ["semantic/metrics/*.yaml", "semantic/migrations/*.sql"]
+agent_app = [
+    "semantic/metrics/*.yaml",
+    "semantic/migrations/*.sql",
+    "memory/migrations/*.sql",
+    "tasks/migrations/*.sql",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
