@@ -70,6 +70,10 @@ class WeaviateStore:
             self._client.close()
             self._client = None
 
+    def drop_collection(self) -> None:
+        if self._client is not None and self._client.collections.exists(self.collection):
+            self._client.collections.delete(self.collection)
+
     def __enter__(self):
         return self
 

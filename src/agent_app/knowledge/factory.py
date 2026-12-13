@@ -137,6 +137,17 @@ def _database(settings: Settings):
     return Database(dsn)
 
 
+def open_weaviate(settings: Settings):
+    """用途：对账和物理删除。不自动建集合。"""
+    from agent_app.knowledge.weaviate_store import WeaviateStore
+
+    return WeaviateStore(
+        settings.weaviate_url,
+        settings.weaviate_grpc_port,
+        settings.weaviate_collection,
+    )
+
+
 def build_indexer(
     settings: Settings | None = None,
     *,
@@ -149,14 +160,8 @@ def build_indexer(
     db = _database(resolved)
     store = weaviate
     if connect_vector and store is None:
-        from agent_app.knowledge.weaviate_store import WeaviateStore
-
         try:
-            store = WeaviateStore(
-                resolved.weaviate_url,
-                resolved.weaviate_grpc_port,
-                resolved.weaviate_collection,
-            )
+            store = open_weaviate(resolved)
             store.ensure_collection()
         except WeaviateUnavailable:
             raise

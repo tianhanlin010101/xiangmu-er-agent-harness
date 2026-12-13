@@ -16,8 +16,7 @@ from agent_app.knowledge.exceptions import (
     KnowledgeError,
     WeaviateUnavailable,
 )
-from agent_app.knowledge.factory import build_ingestor
-from agent_app.knowledge.weaviate_store import WeaviateStore
+from agent_app.knowledge.factory import build_ingestor, open_weaviate
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -33,12 +32,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         settings = load_settings()
         document_id = UUID(args.document_id)
-        store = WeaviateStore(
-            settings.weaviate_url,
-            settings.weaviate_grpc_port,
-            settings.weaviate_collection,
-        )
-        store.delete_document(str(document_id))
+        if settings.embedding_enabled:
+            store = open_weaviate(settings)
+            store.delete_document(str(document_id))
         ingestor = build_ingestor(settings)
         ingestor.documents.purge(document_id)
     except WeaviateUnavailable as exc:

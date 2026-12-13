@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import importlib.util
+import sys
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
-from agent_app.config import load_settings
+from agent_app.config import Settings, load_settings
 from agent_app.knowledge.embeddings import FakeEmbedder
 from agent_app.knowledge.exceptions import DatabaseUnavailable, EmbeddingError, WeaviateUnavailable
 from agent_app.knowledge.factory import build_ingestor
@@ -32,16 +34,22 @@ def _open_ingestor():
 
 
 def _open_weaviate(settings) -> WeaviateStore:
+    name = f"KbChunk_test_{uuid4().hex[:8]}"
     try:
-        store = WeaviateStore(
-            settings.weaviate_url,
-            settings.weaviate_grpc_port,
-            settings.weaviate_collection,
-        )
+        store = WeaviateStore(settings.weaviate_url, settings.weaviate_grpc_port, name)
         store.ensure_collection()
         return store
     except WeaviateUnavailable as exc:
         pytest.skip(f"Weaviate 不可用（{exc}）")
+
+
+def _close_weaviate(store: WeaviateStore | None) -> None:
+    if store is None:
+        return
+    try:
+        store.drop_collection()
+    finally:
+        store.close()
 
 
 def _upload_pending(ingestor, name: str):
@@ -84,7 +92,7 @@ def test_index_pending_all_ready() -> None:
         }
         assert store.count(str(kb.knowledge_base_id)) == len(uploaded.chunks)
     finally:
-        store.close()
+        _close_weaviate(store)
 
 
 @pytest.mark.integration
@@ -107,7 +115,7 @@ def test_second_run_is_noop() -> None:
         assert len(embedder.calls) == calls
         assert store.count(str(kb.knowledge_base_id)) == count
     finally:
-        store.close()
+        _close_weaviate(store)
 
 
 @pytest.mark.integration
@@ -144,7 +152,7 @@ def test_failure_sets_backoff_then_retry_recovers() -> None:
             "ready": len(uploaded.chunks)
         }
     finally:
-        store.close()
+        _close_weaviate(store)
 
 
 @pytest.mark.integration
@@ -170,7 +178,7 @@ def test_reindex_overwrites_in_place() -> None:
         assert again.ready == len(uploaded.chunks)
         assert store.count(str(kb.knowledge_base_id)) == before
     finally:
-        store.close()
+        _close_weaviate(store)
 
 
 @pytest.mark.integration
@@ -193,7 +201,7 @@ def test_purge_removes_objects() -> None:
         ingestor.documents.purge(uploaded.document.document_id)
         assert ingestor.documents.get(uploaded.document.document_id) is None
     finally:
-        store.close()
+        _close_weaviate(store)
 
 
 @pytest.mark.integration
@@ -228,7 +236,7 @@ def test_oversize_is_permanent_and_not_retried() -> None:
         }
     finally:
         settings.embedding_max_input_chars = original_limit
-        store.close()
+        _close_weaviate(store)
 
 
 @pytest.mark.integration
@@ -267,4 +275,172 @@ def test_collection_dimension_guard() -> None:
         assert store.count(str(kb_id)) == before
         store.delete_document(str(doc_id))
     finally:
-        store.close()
+        _close_weaviate(store)
+
+
+@pytest.mark.integration
+def test_retry_resets_attempts() -> None:
+    settings, ingestor = _open_ingestor()
+    store = _open_weaviate(settings)
+    original_max = settings.embedding_max_attempts
+    try:
+        settings.embedding_max_attempts = 5
+        kb, uploaded = _upload_pending(ingestor, f"向量重试次数-{uuid4().hex[:8]}")
+        indexer = ChunkIndexer(
+            db=ingestor.db,
+            settings=settings,
+            embedder=BoomEmbedder(),
+            weaviate=store,
+        )
+        for _ in range(5):
+            indexer.index_pending(knowledge_base_id=kb.knowledge_base_id)
+            with ingestor.db.connection() as conn:
+                conn.execute(
+                    """
+                    UPDATE kb_chunk
+                    SET next_attempt_at = now()
+                    WHERE document_id = %s AND vector_status = 'failed'
+                    """,
+                    (uploaded.document.document_id,),
+                )
+                conn.commit()
+        with ingestor.db.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT embed_attempts, vector_status FROM kb_chunk
+                WHERE document_id = %s LIMIT 1
+                """,
+                (uploaded.document.document_id,),
+            ).fetchone()
+        assert row["vector_status"] == "failed"
+        assert int(row["embed_attempts"]) == 5
+        assert indexer.retry_failed(knowledge_base_id=kb.knowledge_base_id) == len(
+            uploaded.chunks
+        )
+        with ingestor.db.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT embed_attempts, vector_status FROM kb_chunk
+                WHERE document_id = %s LIMIT 1
+                """,
+                (uploaded.document.document_id,),
+            ).fetchone()
+        assert row["vector_status"] == "pending"
+        assert int(row["embed_attempts"]) == 0
+    finally:
+        settings.embedding_max_attempts = original_max
+        _close_weaviate(store)
+
+
+@pytest.mark.integration
+def test_adopt_skipped_moves_to_pending() -> None:
+    settings, ingestor = _open_ingestor()
+    ingestor.vector_enabled = False
+    kb, _rule = ingestor.ensure_knowledge_base(
+        tenant_id="demo", store_id="store-1", name=f"向量收养-{uuid4().hex[:8]}"
+    )
+    uploaded = ingestor.ingest_file(
+        kb_id=kb.knowledge_base_id, file=REFUND, uploaded_by="alice"
+    )
+    assert uploaded.status == "inserted"
+    assert all(chunk.vector_status == "skipped" for chunk in uploaded.chunks)
+    indexer = ChunkIndexer(db=ingestor.db, settings=settings)
+    preview = indexer.adopt_skipped(
+        knowledge_base_id=kb.knowledge_base_id, dry_run=True
+    )
+    assert preview == len(uploaded.chunks)
+    assert _statuses(ingestor, uploaded.document.document_id) == {
+        "skipped": len(uploaded.chunks)
+    }
+    moved = indexer.adopt_skipped(knowledge_base_id=kb.knowledge_base_id)
+    assert moved == len(uploaded.chunks)
+    assert _statuses(ingestor, uploaded.document.document_id) == {
+        "pending": len(uploaded.chunks)
+    }
+
+
+def _load_index_cli():
+    spec = importlib.util.spec_from_file_location(
+        "index_kb_chunks_cli", ROOT / "scripts" / "index_kb_chunks.py"
+    )
+    cli = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(cli)
+    return cli
+
+
+def test_cli_dry_run_rejects_state_flags() -> None:
+    cli = _load_index_cli()
+    with pytest.raises(SystemExit) as caught:
+        cli.main(["--kb-id", str(uuid4()), "--reindex", "--dry-run"])
+    assert caught.value.code == 2
+
+
+def test_cli_adopt_requires_embedding(monkeypatch) -> None:
+    cli = _load_index_cli()
+    monkeypatch.setattr(
+        cli,
+        "load_settings",
+        lambda: Settings(llm_api_key="sk-test", embedding_enabled=False, postgres_dsn=""),
+    )
+    code = cli.main(["--kb-id", str(uuid4()), "--adopt-skipped"])
+    assert code == 1
+
+
+@pytest.mark.integration
+def test_cli_adopt_dry_run_prints_only(monkeypatch, capsys) -> None:
+    settings, ingestor = _open_ingestor()
+    ingestor.vector_enabled = False
+    kb, _rule = ingestor.ensure_knowledge_base(
+        tenant_id="demo", store_id="store-1", name=f"收养预览-{uuid4().hex[:8]}"
+    )
+    uploaded = ingestor.ingest_file(
+        kb_id=kb.knowledge_base_id, file=REFUND, uploaded_by="alice"
+    )
+    assert uploaded.status == "inserted"
+    assert all(chunk.vector_status == "skipped" for chunk in uploaded.chunks)
+    cli = _load_index_cli()
+    monkeypatch.setattr(
+        cli,
+        "load_settings",
+        lambda: Settings(
+            llm_api_key="sk-test",
+            embedding_enabled=True,
+            embedding_base_url="https://api.siliconflow.cn/v1",
+            embedding_api_key="sk-fake",
+            embedding_model="BAAI/bge-m3",
+            postgres_dsn=settings.postgres_dsn,
+        ),
+    )
+    code = cli.main(
+        ["--kb-id", str(kb.knowledge_base_id), "--adopt-skipped", "--dry-run"]
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "将纳入" in captured.out
+    assert str(len(uploaded.chunks)) in captured.out
+    assert _statuses(ingestor, uploaded.document.document_id) == {
+        "skipped": len(uploaded.chunks)
+    }
+
+
+def test_integration_uses_test_collection(monkeypatch) -> None:
+    captured: list[str] = []
+
+    class FakeStore:
+        def __init__(self, url, grpc_port, collection) -> None:
+            captured.append(collection)
+            self.collection = collection
+
+        def ensure_collection(self) -> None:
+            return None
+
+    monkeypatch.setattr(sys.modules[__name__], "WeaviateStore", FakeStore)
+    settings = type(
+        "S",
+        (),
+        {"weaviate_url": "http://127.0.0.1:8080", "weaviate_grpc_port": 50051},
+    )()
+    store = _open_weaviate(settings)
+    assert store.collection.startswith("KbChunk_test_")
+    assert captured[0].startswith("KbChunk_test_")

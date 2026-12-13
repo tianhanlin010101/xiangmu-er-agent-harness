@@ -163,6 +163,7 @@ class ChunkIndexer:
         sql = """
             UPDATE kb_chunk
             SET vector_status = 'pending',
+                embed_attempts = 0,
                 next_attempt_at = NULL,
                 last_error = '',
                 vector_updated_at = now()
@@ -170,6 +171,43 @@ class ChunkIndexer:
               AND last_error NOT LIKE %s
         """
         params: list = [f"{OVERSIZE_PREFIX}%"]
+        sql, params = _append_scope(
+            sql, params, knowledge_base_id=knowledge_base_id, document_id=document_id
+        )
+        with self.db.connection() as conn:
+            updated = conn.execute(sql, params)
+            conn.commit()
+        return int(updated.rowcount or 0)
+
+    def adopt_skipped(
+        self,
+        *,
+        knowledge_base_id: UUID | None = None,
+        document_id: UUID | None = None,
+        dry_run: bool = False,
+    ) -> int:
+        if dry_run:
+            sql = "SELECT count(*) AS n FROM kb_chunk WHERE vector_status = 'skipped'"
+            params: list = []
+            sql, params = _append_scope(
+                sql,
+                params,
+                knowledge_base_id=knowledge_base_id,
+                document_id=document_id,
+            )
+            with self.db.connection() as conn:
+                row = conn.execute(sql, params).fetchone()
+            return int(row["n"] if row else 0)
+        sql = """
+            UPDATE kb_chunk
+            SET vector_status = 'pending',
+                embed_attempts = 0,
+                next_attempt_at = NULL,
+                last_error = '',
+                vector_updated_at = now()
+            WHERE vector_status = 'skipped'
+        """
+        params = []
         sql, params = _append_scope(
             sql, params, knowledge_base_id=knowledge_base_id, document_id=document_id
         )
@@ -432,11 +470,14 @@ class ChunkIndexer:
 
 
 def format_index_stats(stats: IndexStats) -> str:
-    return (
+    text = (
         f"pending {stats.pending} / indexing {stats.indexing} / "
         f"ready {stats.ready} / failed {stats.failed} / skipped {stats.skipped}"
         f"（共 {stats.total}）"
     )
+    if stats.skipped > 0:
+        text += f"\n历史 skipped {stats.skipped} 条，可加 --adopt-skipped 纳入索引。"
+    return text
 
 
 def format_index_result(result: IndexResult) -> str:
