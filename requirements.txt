@@ -6,4 +6,6 @@ python-dotenv
 psycopg[binary,pool]
 langgraph-checkpoint-postgres
 pyyaml
+openai
+weaviate-client
 pytest

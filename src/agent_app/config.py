@@ -59,6 +59,23 @@ class Settings(BaseSettings):
     checkpoint_schema: str = "langgraph"
     task_store: Literal["postgres", "none"] = "none"
 
+    # 知识库向量索引（上传事务不调网络；默认关，现有测试与对话不变）
+    embedding_enabled: bool = False
+    embedding_base_url: str = ""
+    embedding_api_key: SecretStr | None = None
+    embedding_model: str = "BAAI/bge-m3"
+    embedding_dim: int = 1024
+    embedding_input_version: str = "v1"
+    embedding_batch_size: int = 32
+    embedding_timeout: float = 30
+    embedding_max_retries: int = 2
+    embedding_max_input_chars: int = 6000
+    embedding_max_attempts: int = 5
+    embedding_retry_base_seconds: int = 30
+    weaviate_url: str = "http://127.0.0.1:8080"
+    weaviate_grpc_port: int = 50051
+    weaviate_collection: str = "KbChunk_v1_1024"
+
     @model_validator(mode="after")
     def _check(self):
         """用途：校验必填与上下限。输入：已解析字段。输出：self 或 ValueError。"""
@@ -88,6 +105,36 @@ class Settings(BaseSettings):
             raise ValueError("checkpointer=postgres 时必须启用 task_store=postgres")
         if self.task_store == "postgres" and self.checkpointer != "postgres":
             raise ValueError("task_store=postgres 时必须启用 checkpointer=postgres")
+        if self.embedding_base_url.endswith("/"):
+            self.embedding_base_url = self.embedding_base_url.rstrip("/")
+        embed_key = ""
+        if self.embedding_api_key is not None:
+            embed_key = self.embedding_api_key.get_secret_value().strip()
+        if self.embedding_enabled:
+            if not self.embedding_base_url.strip():
+                raise ValueError(
+                    "开启 embedding 时必须配置 EMBEDDING_BASE_URL。"
+                    "请填写 https://api.siliconflow.cn/v1。"
+                )
+            if not embed_key:
+                raise ValueError(
+                    "开启 embedding 时必须配置 EMBEDDING_API_KEY。"
+                    "请在 .env 填写硅基流动的 key。"
+                )
+            if not self.embedding_model.strip():
+                raise ValueError(
+                    "开启 embedding 时必须配置 EMBEDDING_MODEL。请填写 BAAI/bge-m3。"
+                )
+        if not 64 <= self.embedding_dim <= 4096:
+            raise ValueError("embedding_dim 必须在 64–4096。")
+        if not 1 <= self.embedding_batch_size <= 256:
+            raise ValueError("embedding_batch_size 必须在 1–256。")
+        if self.embedding_max_input_chars < 200:
+            raise ValueError("embedding_max_input_chars 必须 >= 200。")
+        if self.embedding_max_attempts < 1:
+            raise ValueError("embedding_max_attempts 必须 >= 1。")
+        if self.embedding_retry_base_seconds < 1:
+            raise ValueError("embedding_retry_base_seconds 必须 >= 1。")
         return self
 
 

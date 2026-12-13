@@ -16,6 +16,8 @@ dependencies = [
     "psycopg[binary,pool]",
     "langgraph-checkpoint-postgres",
     "pyyaml",
+    "openai",
+    "weaviate-client",
 ]
 
 [project.optional-dependencies]
@@ -30,6 +32,7 @@ agent_app = [
     "semantic/migrations/*.sql",
     "memory/migrations/*.sql",
     "tasks/migrations/*.sql",
+    "knowledge/migrations/*.sql",
 ]
 
 [tool.pytest.ini_options]

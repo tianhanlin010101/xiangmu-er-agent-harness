@@ -1,0 +1,177 @@
+"""从 Settings 构造知识库入库器，管理连接池并执行迁移。"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from agent_app.config import Settings, load_settings
+from agent_app.knowledge.exceptions import DatabaseUnavailable, WeaviateUnavailable
+from agent_app.knowledge.ingestion import Ingestor
+from agent_app.knowledge.indexer import ChunkIndexer
+
+CONNECT_TIMEOUT = 3
+_DOLLAR_TAG = re.compile(r"\$[A-Za-z0-9_]*\$")
+
+
+def split_sql(script: str) -> list[str]:
+    """按分号拆语句，保留 dollar-quote 块（DO $$ ... $$）。"""
+    statements: list[str] = []
+    buf: list[str] = []
+    i = 0
+    n = len(script)
+    in_single = False
+    dollar: str | None = None
+    while i < n:
+        if dollar is not None:
+            end = script.find(dollar, i)
+            if end < 0:
+                buf.append(script[i:])
+                break
+            buf.append(script[i : end + len(dollar)])
+            i = end + len(dollar)
+            dollar = None
+            continue
+        ch = script[i]
+        if in_single:
+            buf.append(ch)
+            if ch == "'":
+                if i + 1 < n and script[i + 1] == "'":
+                    buf.append("'")
+                    i += 2
+                    continue
+                in_single = False
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "$":
+            matched = _DOLLAR_TAG.match(script, i)
+            if matched:
+                dollar = matched.group(0)
+                buf.append(dollar)
+                i = matched.end()
+                continue
+        if ch == ";":
+            sql = "".join(buf).strip()
+            if sql:
+                statements.append(sql)
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    leftover = "".join(buf).strip()
+    if leftover:
+        statements.append(leftover)
+    return statements
+
+
+class Database:
+    """用途：连接池 + 幂等建表。"""
+
+    def __init__(self, dsn: str) -> None:
+        import psycopg
+        from psycopg.rows import dict_row
+        from psycopg_pool import ConnectionPool
+
+        try:
+            probe = psycopg.connect(
+                dsn, row_factory=dict_row, connect_timeout=CONNECT_TIMEOUT
+            )
+            probe.close()
+        except Exception as exc:  # noqa: BLE001
+            raise DatabaseUnavailable(
+                f"连不上 PostgreSQL（{exc}）。请确认 POSTGRES_DSN 正确，且 Postgres 容器已启动。"
+            ) from exc
+        self._pool = ConnectionPool(
+            conninfo=dsn,
+            min_size=1,
+            max_size=4,
+            timeout=CONNECT_TIMEOUT,
+            reconnect_timeout=CONNECT_TIMEOUT,
+            kwargs={"connect_timeout": CONNECT_TIMEOUT, "row_factory": dict_row},
+            open=True,
+        )
+        self.ensure_schema()
+
+    def connection(self):
+        return self._pool.connection()
+
+    def ensure_schema(self) -> None:
+        folder = Path(__file__).with_name("migrations")
+        with self.connection() as conn:
+            for path in sorted(folder.glob("*.sql")):
+                script = path.read_text(encoding="utf-8")
+                for sql in split_sql(script):
+                    conn.execute(sql)
+            conn.commit()
+
+
+def build_ingestor(settings: Settings | None = None) -> Ingestor:
+    """用途：脚本入口。未配置 DSN 时抛 DatabaseUnavailable。"""
+    resolved = settings if settings is not None else load_settings()
+    db = _database(resolved)
+    from agent_app.knowledge.chunk_store import PgChunkStore
+    from agent_app.knowledge.document_store import PgDocumentStore
+    from agent_app.knowledge.rule_store import PgRuleStore
+
+    return Ingestor(
+        db=db,
+        rules=PgRuleStore(db),
+        documents=PgDocumentStore(db),
+        chunks=PgChunkStore(db),
+        vector_enabled=resolved.embedding_enabled,
+    )
+
+
+def _database(settings: Settings):
+    dsn = settings.postgres_dsn.strip()
+    if not dsn:
+        raise DatabaseUnavailable(
+            "未配置 POSTGRES_DSN。请在 .env 填写连接串后再运行知识库脚本。"
+        )
+    return Database(dsn)
+
+
+def build_indexer(
+    settings: Settings | None = None,
+    *,
+    embedder=None,
+    weaviate=None,
+    connect_vector: bool = True,
+) -> ChunkIndexer:
+    """用途：索引脚本入口。connect_vector=False 时只连 PG（--stats / --dry-run）。"""
+    resolved = settings if settings is not None else load_settings()
+    db = _database(resolved)
+    store = weaviate
+    if connect_vector and store is None:
+        from agent_app.knowledge.weaviate_store import WeaviateStore
+
+        try:
+            store = WeaviateStore(
+                resolved.weaviate_url,
+                resolved.weaviate_grpc_port,
+                resolved.weaviate_collection,
+            )
+            store.ensure_collection()
+        except WeaviateUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise WeaviateUnavailable(
+                f"连不上 Weaviate（{exc}）。请确认 {resolved.weaviate_url} 可访问。"
+            ) from exc
+    resolved_embedder = embedder
+    if connect_vector and resolved_embedder is None:
+        from agent_app.knowledge.embeddings import build_embedder
+
+        resolved_embedder = build_embedder(resolved)
+    return ChunkIndexer(
+        db=db,
+        settings=resolved,
+        embedder=resolved_embedder,
+        weaviate=store,
+    )

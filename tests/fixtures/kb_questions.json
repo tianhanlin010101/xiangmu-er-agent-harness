@@ -1,0 +1,226 @@
+{
+  "name": "退款政策 RAG 评测集",
+  "version": "2026.1",
+  "created_at": "2026-12-13",
+  "document": "knowledge/refund-policy.md",
+  "description": "第 0 步的最小评测集：12 条可回答 + 3 条不可回答。每条可回答问题都标注了期望章节和关键词，用于检查切块和检索是否找得到依据。",
+  "questions": [
+    {
+      "id": "q01",
+      "question": "退款审核通过后，多久能到账？",
+      "expected_route": "knowledge",
+      "expected_doc": "refund-policy",
+      "expected_section": "4. 到账时间",
+      "expected_answer": "微信支付、支付宝 1–3 个工作日；银行卡 3–7 个工作日；跨境支付 7–15 个工作日；余额/礼品卡即时到账。",
+      "expected_keywords": [
+        "1–3 个工作日",
+        "3–7 个工作日",
+        "7–15 个工作日",
+        "即时到账"
+      ],
+      "answerable": true,
+      "difficulty": "medium",
+      "notes": "表格检索：需要把支付方式和到账时间对应起来。"
+    },
+    {
+      "id": "q02",
+      "question": "签收后第 8 天，还能申请七天无理由退货吗？",
+      "expected_route": "knowledge",
+      "expected_doc": "refund-policy",
+      "expected_section": "2.1 七天无理由退货",
+      "expected_answer": "不能。七天无理由退货只支持签收后 7 个自然日内，超过 7 个自然日不再受理。",
+      "expected_keywords": [
+        "7 个自然日",
+        "不再受理"
+      ],
+      "answerable": true,
+      "difficulty": "easy",
+      "notes": "边界条件：7 个自然日与第 8 天的区别。"
+    },
+    {
+      "id": "q03",
+      "question": "哪些商品不支持七天无理由退货？",
+      "expected_route": "knowledge",
+      "expected_doc": "refund-policy",
+      "expected_section": "2.3 不支持退货的商品",
+      "expected_answer": "定制类、鲜活易腐类、拆封后影响二次销售的个人护理/内衣/食品、数字商品/虚拟卡券、已激活软件，以及详情页明确标注不支持七天无理由的商品。",
+      "expected_keywords": [
+        "定制",
+        "鲜活易腐",
+        "数字商品"
+      ],
+      "answerable": true,
+      "difficulty": "medium",
+      "notes": "列表召回：答案分散在同一节的多个条目里。"
+    },
+    {
+      "id": "q04",
+      "question": "质量问题退货，退货运费由谁承担？",
+      "expected_route": "knowledge",
+      "expected_doc": "refund-policy",
+      "expected_section": "3. 退款金额与运费",
+      "expected_answer": "质量问题退货，退回运费由商家承担。",
+      "expected_keywords": [
+        "商家承担"
+      ],
+      "answerable": true,
+      "difficulty": "easy",
+      "notes": "与 q05 成对，测试买家/商家责任区分。"
+    },
+    {
+      "id": "q05",
+      "question": "七天无理由退货，退货运费由谁承担？",
+      "expected_route": "knowledge",
+      "expected_doc": "refund-policy",
+      "expected_section": "3. 退款金额与运费",
+      "expected_answer": "七天无理由退货，退回运费由买家承担；包邮订单商家有权扣除原发货运费。",
+      "expected_keywords": [
+        "买家承担",
+        "原发货运费"
+      ],
+      "answerable": true,
+      "difficulty": "easy",
+      "notes": "与 q04 成对，测试买家/商家责任区分。"
+    },
+    {
+      "id": "q06",
+      "question": "支付时使用的优惠券，退款后会退吗？",
+      "expected_route": "knowledge",
+      "expected_doc": "refund-policy",
+      "expected_section": "3. 退款金额与运费",
+      "expected_answer": "未过期的优惠券退回账户；已过期的优惠券不补发；满减、折扣、积分按实际分摊比例退回。",
+      "expected_keywords": [
+        "未过期",
+        "不补发",
+        "按实际分摊比例"
+      ],
+      "answerable": true,
+      "difficulty": "medium",
+      "notes": "条件分支：未过期/已过期两种结果。"
+    },
+    {
+      "id": "q07",
+      "question": "跨境支付的订单，退款需要多久？",
+      "expected_route": "knowledge",
+      "expected_doc": "refund-policy",
+      "expected_section": "4. 到账时间",
+      "expected_answer": "跨境支付退款 7–15 个工作日到账。",
+      "expected_keywords": [
+        "7–15 个工作日"
+      ],
+      "answerable": true,
+      "difficulty": "easy",
+      "notes": "表格中的特殊行，容易被忽略。"
+    },
+    {
+      "id": "q08",
+      "question": "生鲜商品签收后多久内可以申请质量问题退款？",
+      "expected_route": "knowledge",
+      "expected_doc": "refund-policy",
+      "expected_section": "2.2 质量问题退货",
+      "expected_answer": "生鲜类商品需在签收后 24 小时内提交质量问题退款申请。",
+      "expected_keywords": [
+        "24 小时"
+      ],
+      "answerable": true,
+      "difficulty": "easy",
+      "notes": "与普通商品 15 个自然日区分。"
+    },
+    {
+      "id": "q09",
+      "question": "退款申请提交后，客服多久审核？",
+      "expected_route": "knowledge",
+      "expected_doc": "refund-policy",
+      "expected_section": "5. 退款流程",
+      "expected_answer": "客服在 24 小时内完成审核（工作日）。",
+      "expected_keywords": [
+        "24 小时",
+        "工作日"
+      ],
+      "answerable": true,
+      "difficulty": "easy",
+      "notes": "流程节点检索。"
+    },
+    {
+      "id": "q10",
+      "question": "未发货订单申请退款，需要寄回商品吗？",
+      "expected_route": "knowledge",
+      "expected_doc": "refund-policy",
+      "expected_section": "5. 退款流程",
+      "expected_answer": "不需要。未发货订单无需寄回商品，审核通过后直接发起退款。",
+      "expected_keywords": [
+        "无需寄回",
+        "直接发起退款"
+      ],
+      "answerable": true,
+      "difficulty": "easy",
+      "notes": "条件分支：未发货/已发货。"
+    },
+    {
+      "id": "q11",
+      "question": "定制商品有质量问题，可以退吗？",
+      "expected_route": "knowledge",
+      "expected_doc": "refund-policy",
+      "expected_section": "2.3 不支持退货的商品",
+      "expected_answer": "可以。定制商品的质量问题按 2.2 处理，签收后 15 个自然日内可申请退货、换货或维修。",
+      "expected_keywords": [
+        "15 个自然日",
+        "质量问题"
+      ],
+      "answerable": true,
+      "difficulty": "hard",
+      "notes": "多跳：2.3 说明不支持无理由，2.2 说明质量问题可退。"
+    },
+    {
+      "id": "q12",
+      "question": "部分退款时，优惠金额怎么处理？",
+      "expected_route": "knowledge",
+      "expected_doc": "refund-policy",
+      "expected_section": "3. 退款金额与运费",
+      "expected_answer": "按商品实付金额占总实付金额的比例计算，优惠券、满减、积分按同一比例分摊。",
+      "expected_keywords": [
+        "按商品实付金额占总实付金额的比例",
+        "同一比例"
+      ],
+      "answerable": true,
+      "difficulty": "hard",
+      "notes": "计算规则检索，容易被简单关键词匹配漏掉。"
+    },
+    {
+      "id": "q13",
+      "question": "公司年会在哪里举办？",
+      "expected_route": "knowledge",
+      "expected_doc": "refund-policy",
+      "expected_section": null,
+      "expected_answer": null,
+      "expected_keywords": [],
+      "answerable": false,
+      "difficulty": "easy",
+      "notes": "负样本：文档里完全没有的信息。"
+    },
+    {
+      "id": "q14",
+      "question": "退款成功后可以修改收货地址吗？",
+      "expected_route": "knowledge",
+      "expected_doc": "refund-policy",
+      "expected_section": null,
+      "expected_answer": null,
+      "expected_keywords": [],
+      "answerable": false,
+      "difficulty": "easy",
+      "notes": "负样本：文档只讲退款，不讲地址修改。"
+    },
+    {
+      "id": "q15",
+      "question": "会员等级会影响退款到账时间吗？",
+      "expected_route": "knowledge",
+      "expected_doc": "refund-policy",
+      "expected_section": null,
+      "expected_answer": null,
+      "expected_keywords": [],
+      "answerable": false,
+      "difficulty": "easy",
+      "notes": "负样本：文档没有提到会员等级。"
+    }
+  ]
+}
