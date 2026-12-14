@@ -130,6 +130,9 @@ def test_schema_is_idempotent() -> None:
         "next_attempt_at",
         "embedded_at",
         "vector_updated_at",
+        "content_tokens",
+        "tokenizer_version",
+        "fts",
     } <= chunk_cols
     assert "indexing" in vector_check
     assert "pending" in vector_check
@@ -259,6 +262,7 @@ def test_batch_isolates_and_cli_exit_3(tmp_path: Path) -> None:
                 str(tmp_path),
                 "--by",
                 "alice",
+                "--no-index",
             ]
         )
         == 3

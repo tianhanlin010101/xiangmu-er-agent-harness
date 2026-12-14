@@ -76,6 +76,13 @@ class Settings(BaseSettings):
     weaviate_grpc_port: int = 50051
     weaviate_collection: str = "KbChunk_v1_1024"
 
+    fts_user_dict: str = ""
+    fts_batch_size: int = 200
+    kb_ids: str = ""
+    rrf_vector_weight: float = 0.5
+    rrf_fts_weight: float = 0.5
+    kb_min_vector_score: float = 0.6
+
     @model_validator(mode="after")
     def _check(self):
         """用途：校验必填与上下限。输入：已解析字段。输出：self 或 ValueError。"""
@@ -135,6 +142,16 @@ class Settings(BaseSettings):
             raise ValueError("embedding_max_attempts 必须 >= 1。")
         if self.embedding_retry_base_seconds < 1:
             raise ValueError("embedding_retry_base_seconds 必须 >= 1。")
+        if not 1 <= self.fts_batch_size <= 2000:
+            raise ValueError("fts_batch_size 必须在 1–2000。")
+        if self.rrf_fts_weight < 0:
+            raise ValueError("RRF_FTS_WEIGHT 必须 >= 0。")
+        if self.rrf_vector_weight < 0:
+            raise ValueError("RRF_VECTOR_WEIGHT 必须 >= 0。")
+        if self.rrf_fts_weight == 0 and self.rrf_vector_weight == 0:
+            raise ValueError("RRF_FTS_WEIGHT 与 RRF_VECTOR_WEIGHT 不能同时为 0。")
+        if not 0 <= self.kb_min_vector_score <= 1:
+            raise ValueError("KB_MIN_VECTOR_SCORE 必须在 0–1。")
         return self
 
 

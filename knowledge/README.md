@@ -8,9 +8,12 @@
 
 ```text
 knowledge/
-└── refund-policy.md              # 模拟退款政策
+├── refund-policy.md              # 模拟退款政策
+└── fts_dict.txt                  # 全文检索自定义词典（可选）
 tests/fixtures/kb_questions.json  # 配套问题集
+tests/fixtures/kb_eval.json       # 检索评测（14 条正例 + 10 条负例）
 tests/fixtures/long_policy.md     # 长文档切块样例
+tests/fixtures/fts_policy.md      # 全文检索 heading 样例
 ```
 
 `refund-policy.md` 仅用于学习和测试，不代表真实业务承诺。
@@ -35,9 +38,13 @@ tests/fixtures/long_policy.md     # 长文档切块样例
 .\.venv\Scripts\python.exe scripts\ingest_kb.py --kb-id <知识库UUID> --file knowledge\refund-policy.md --by alice
 
 .\.venv\Scripts\python.exe scripts\ingest_kb.py --kb-id <知识库UUID> --path knowledge\ --by alice --effective-from 2026-01-01
+
+.\.venv\Scripts\python.exe scripts\ingest_kb.py --kb-id <知识库UUID> --file knowledge\refund-policy.md --by alice --no-index
 ```
 
 `--by` 必填。同一文件上传两次会得到两行文档、两组切片。失败只写 `failed` 运行记录，不写文档、不改旧数据。改完文件或规则后重新上传。
+
+默认上传成功后自动回填全文索引；`EMBEDDING_ENABLED=true` 时再建向量。索引失败只警告，不改上传退出码。`--no-index` 跳过这一步，事后再跑 `index_fts.py` / `index_kb_chunks.py`。
 
 退出码：`0` 全部成功/dry-run；`1` 配置错误；`2` 数据库不可用；`3` 有文档上传失败。
 
@@ -85,6 +92,54 @@ tests/fixtures/long_policy.md     # 长文档切块样例
 `--reindex` 把 `ready` 打回 `pending`；`--retry-failed` 把可恢复的 `failed` 打回 `pending`（超过 embedding 输入上限的永久失败除外）。集合名 `KbChunk_v1_1024`，对象 UUID = `chunk_id`。
 
 退出码：`0` 成功；`1` 配置错误；`2` 数据库或 Weaviate 不可用；`3` 部分失败。
+
+## 全文索引
+
+关键词检索走 PostgreSQL `tsvector`，和向量索引分开。`ingest_kb.py` 默认会回填分词；`--no-index` 时新切片 `content_tokens` 为空，需要单独回填。不看 `vector_status`，`skipped` 也会建关键词索引。
+
+```powershell
+.\.venv\Scripts\python.exe scripts\index_fts.py --stats
+
+.\.venv\Scripts\python.exe scripts\index_fts.py --kb-id <知识库UUID>
+
+.\.venv\Scripts\python.exe scripts\index_fts.py --document-id <文档UUID>
+
+.\.venv\Scripts\python.exe scripts\search_fts.py --query 退款时效 --kb-id <知识库UUID>
+```
+
+`--reindex` 把范围内的 `tokenizer_version` 置空后重算。默认查询是 OR；`--mode and` 要求词都出现。换 jieba 版本或改 `knowledge/fts_dict.txt` 后需要全量重算。
+
+## 检索
+
+`.env` 填写 `KB_IDS`（逗号分隔知识库 UUID）后，对话会多一个 `kb_search` 工具。不填则行为不变。手工对比三种模式：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\search_kb.py --query 退款多久到账 --kb-id <知识库UUID>
+.\.venv\Scripts\python.exe scripts\search_kb.py --query 退款多久到账 --kb-id <知识库UUID> --w-vec 1 --w-fts 1
+```
+
+默认融合权重是向量 0.5 / 关键词 0.5（`.env` 里 `RRF_VECTOR_WEIGHT` / `RRF_FTS_WEIGHT`）。调权重以评测表为准。
+
+融合前丢掉向量分低于 `KB_MIN_VECTOR_SCORE`（默认 0.6）的命中；填 `0` 关闭。低于门槛的向量命中不会再被全文检索救回。
+
+## 评测
+
+`tests/fixtures/kb_eval.json` 共 14 条可回答问题 + 10 条负例。期望章节来自 `refund-policy.md` 真实标题（编号写不写都能匹配）。`recall@k` / MRR 只算正例；负例看 `neg_max_vec`（原始向量分）。未命中仍退出 0，除非 `--strict`。
+
+```powershell
+.\.venv\Scripts\python.exe scripts\eval_retrieval.py --mode fts
+.\.venv\Scripts\python.exe scripts\eval_retrieval.py --mode vector
+.\.venv\Scripts\python.exe scripts\eval_retrieval.py --mode hybrid --w-vec 1 --w-fts 1
+.\.venv\Scripts\python.exe scripts\eval_retrieval.py --mode hybrid
+```
+
+当前库（退款政策，24 切片，k=5；正例 14 / 负例 10；`KB_MIN_VECTOR_SCORE=0.6`）：
+
+| 模式 | recall@5 | MRR | neg_max_vec |
+| --- | --- | --- | --- |
+| 混合 0.5 / 0.5（默认） | 13/14 = 0.93 | 0.84 | 0.00（无命中） |
+
+原 12 条正例仍全中。新增「七天无理由从哪天开始算」向量分 0.55–0.59，低于 0.6，被门槛丢掉；不降到 0.55，否则「换货可以换几次」(0.60) 等负例会进来。
 
 ## 怎么加新文档
 

@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import atexit
+import logging
 import re
 from pathlib import Path
+from uuid import UUID
 
 from agent_app.config import Settings, load_settings
 from agent_app.knowledge.exceptions import DatabaseUnavailable, WeaviateUnavailable
 from agent_app.knowledge.ingestion import Ingestor
 from agent_app.knowledge.indexer import ChunkIndexer
+
+logger = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT = 3
 _DOLLAR_TAG = re.compile(r"\$[A-Za-z0-9_]*\$")
@@ -137,6 +142,72 @@ def _database(settings: Settings):
     return Database(dsn)
 
 
+def parse_kb_ids(raw: str) -> list[UUID]:
+    """逗号分隔的知识库 id。非法 UUID 立刻失败。"""
+    ids: list[UUID] = []
+    for part in (raw or "").split(","):
+        text = part.strip()
+        if not text:
+            continue
+        try:
+            ids.append(UUID(text))
+        except ValueError as exc:
+            raise ValueError(f"KB_IDS 含有非法 UUID：{text}") from exc
+    return ids
+
+
+def build_retriever(
+    settings: Settings | None = None,
+    *,
+    pool: int = 20,
+    k: int = 60,
+    w_fts: float | None = None,
+    w_vec: float | None = None,
+):
+    """用途：对话和 search_kb.py 共用。未配置 DSN 时返回 None。"""
+    resolved = settings if settings is not None else load_settings()
+    if not resolved.postgres_dsn.strip():
+        return None
+    from agent_app.knowledge.fts_store import PgFtsStore
+    from agent_app.knowledge.retrieval import HybridRetriever
+    from agent_app.knowledge.weaviate_store import WeaviateStore
+
+    db = _database(resolved)
+    fts = PgFtsStore(db, resolved)
+    embedder = None
+    weaviate = None
+    if resolved.embedding_enabled:
+        from agent_app.knowledge.embeddings import build_embedder
+
+        embedder = build_embedder(resolved)
+        try:
+            weaviate = WeaviateStore(
+                resolved.weaviate_url,
+                resolved.weaviate_grpc_port,
+                resolved.weaviate_collection,
+            )
+            weaviate.ensure_collection()
+        except WeaviateUnavailable:
+            logger.warning("Weaviate 不可用，检索降级为全文")
+            weaviate = None
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Weaviate 不可用，检索降级为全文（%s）", exc)
+            weaviate = None
+    retriever = HybridRetriever(
+        db=db,
+        fts=fts,
+        embedder=embedder,
+        weaviate=weaviate,
+        pool=pool,
+        k=k,
+        w_fts=resolved.rrf_fts_weight if w_fts is None else w_fts,
+        w_vec=resolved.rrf_vector_weight if w_vec is None else w_vec,
+        min_vector_score=resolved.kb_min_vector_score,
+    )
+    atexit.register(retriever.close)
+    return retriever
+
+
 def open_weaviate(settings: Settings):
     """用途：对账和物理删除。不自动建集合。"""
     from agent_app.knowledge.weaviate_store import WeaviateStore
@@ -151,13 +222,14 @@ def open_weaviate(settings: Settings):
 def build_indexer(
     settings: Settings | None = None,
     *,
+    db=None,
     embedder=None,
     weaviate=None,
     connect_vector: bool = True,
 ) -> ChunkIndexer:
     """用途：索引脚本入口。connect_vector=False 时只连 PG（--stats / --dry-run）。"""
     resolved = settings if settings is not None else load_settings()
-    db = _database(resolved)
+    db = db if db is not None else _database(resolved)
     store = weaviate
     if connect_vector and store is None:
         try:

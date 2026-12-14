@@ -1,4 +1,4 @@
-"""Weaviate 集合 KbChunk_v1_1024：只写对象，不做检索。"""
+"""Weaviate 集合 KbChunk_v1_1024：写入对象，并按向量近邻检索。"""
 
 from __future__ import annotations
 
@@ -184,6 +184,53 @@ class WeaviateStore:
             return int(successful)
         matches = getattr(result, "matches", 0) or 0
         return int(matches)
+
+    def search(
+        self,
+        *,
+        vector: list[float],
+        knowledge_base_ids: list[UUID] | None = None,
+        limit: int = 20,
+    ) -> list[dict]:
+        """返回 [{"chunk_id": UUID, "score": float}]，按距离升序。不滤生命周期。"""
+        if not vector or limit < 1:
+            return []
+        if knowledge_base_ids is not None and not knowledge_base_ids:
+            return []
+        if not self._client.collections.exists(self.collection):
+            return []
+        from weaviate.classes.query import Filter, MetadataQuery
+
+        collection = self._client.collections.get(self.collection)
+        kwargs: dict = {
+            "limit": limit,
+            "return_properties": ["chunk_id"],
+            "return_metadata": MetadataQuery(distance=True),
+        }
+        if knowledge_base_ids is not None:
+            kwargs["filters"] = Filter.by_property("knowledge_base_id").contains_any(
+                [str(item) for item in knowledge_base_ids]
+            )
+        try:
+            response = collection.query.near_vector(vector, **kwargs)
+        except Exception as exc:  # noqa: BLE001
+            raise WeaviateUnavailable(
+                f"Weaviate 检索失败（{exc}）。请确认 {self.url} 可访问。"
+            ) from exc
+        hits: list[dict] = []
+        for obj in getattr(response, "objects", None) or []:
+            props = obj.properties or {}
+            raw = props.get("chunk_id") or obj.uuid
+            try:
+                chunk_id = _as_uuid(raw)
+            except (TypeError, ValueError):
+                continue
+            distance = None
+            if obj.metadata is not None:
+                distance = getattr(obj.metadata, "distance", None)
+            score = 0.0 if distance is None else 1.0 - float(distance)
+            hits.append({"chunk_id": chunk_id, "score": score})
+        return hits
 
     def count(self, knowledge_base_id: str | None = None) -> int:
         from weaviate.classes.query import Filter

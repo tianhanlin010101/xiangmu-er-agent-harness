@@ -1,0 +1,29 @@
+{
+  "k": 5,
+  "queries": [
+    {"query": "退款审核通过后，多久能到账？", "answerable": true, "expected_headings": ["4. 到账时间"]},
+    {"query": "签收后第 8 天，还能申请七天无理由退货吗？", "answerable": true, "expected_headings": ["2.1 七天无理由退货"]},
+    {"query": "哪些商品不支持七天无理由退货？", "answerable": true, "expected_headings": ["2.3 不支持退货的商品"]},
+    {"query": "质量问题退货，退货运费由谁承担？", "answerable": true, "expected_headings": ["3. 退款金额与运费"]},
+    {"query": "七天无理由退货，退货运费由谁承担？", "answerable": true, "expected_headings": ["3. 退款金额与运费"]},
+    {"query": "支付时使用的优惠券，退款后会退吗？", "answerable": true, "expected_headings": ["3. 退款金额与运费"]},
+    {"query": "跨境支付的订单，退款需要多久？", "answerable": true, "expected_headings": ["4. 到账时间"]},
+    {"query": "生鲜商品签收后多久内可以申请质量问题退款？", "answerable": true, "expected_headings": ["2.2 质量问题退货"]},
+    {"query": "退款申请提交后，客服多久审核？", "answerable": true, "expected_headings": ["5. 退款流程"]},
+    {"query": "未发货订单申请退款，需要寄回商品吗？", "answerable": true, "expected_headings": ["5. 退款流程"]},
+    {"query": "定制商品有质量问题，可以退吗？", "answerable": true, "expected_headings": ["2.3 不支持退货的商品", "2.2 质量问题退货"]},
+    {"query": "部分退款时，优惠金额怎么处理？", "answerable": true, "expected_headings": ["3. 退款金额与运费"]},
+    {"query": "七天无理由从哪天开始算", "answerable": true, "expected_headings": ["2.1 七天无理由退货"]},
+    {"query": "退款到余额多久到账", "answerable": true, "expected_headings": ["4. 到账时间"]},
+    {"query": "你们的退货仓库在哪个城市", "answerable": false},
+    {"query": "发票税率是多少", "answerable": false},
+    {"query": "供应商结算周期", "answerable": false},
+    {"query": "会员积分怎么兑换", "answerable": false},
+    {"query": "换货可以换几次", "answerable": false},
+    {"query": "海外仓地址", "answerable": false},
+    {"query": "客服热线是多少", "answerable": false},
+    {"query": "加盟费怎么交", "answerable": false},
+    {"query": "包装箱尺寸标准", "answerable": false},
+    {"query": "员工工号怎么申请", "answerable": false}
+  ]
+}

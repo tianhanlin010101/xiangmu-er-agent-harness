@@ -87,8 +87,8 @@ def main(argv: list[str] | None = None) -> int:
                 store = open_weaviate(settings)
                 wv = store.count(str(kb_id) if kb_id else None)
                 print(f"Weaviate 对象数：{wv}")
-            except WeaviateUnavailable as exc:
-                print(f"Weaviate 不可用，跳过对账（{exc}）")
+            except Exception as exc:  # noqa: BLE001
+                print(f"Weaviate 对账失败，跳过（{exc}）")
             finally:
                 if store is not None:
                     store.close()

@@ -18,6 +18,7 @@ dependencies = [
     "pyyaml",
     "openai",
     "weaviate-client",
+    "jieba",
 ]
 
 [project.optional-dependencies]
