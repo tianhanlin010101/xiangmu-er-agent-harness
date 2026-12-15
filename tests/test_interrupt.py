@@ -36,6 +36,7 @@ def _deps(**settings_kw):
         "memory_enabled": False,
         "checkpointer": "memory",
         "interrupt_enabled": True,
+        "mcp_config": "",
     }
     values.update(settings_kw)
     settings = Settings(**values)

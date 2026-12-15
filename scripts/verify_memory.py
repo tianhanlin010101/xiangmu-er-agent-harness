@@ -24,6 +24,14 @@ STORE = "verify-store"
 def main() -> int:
     """用途：写入会话 A、召回会话 B。输入：无。输出：退出码。"""
     deps = build_deps()
+    try:
+        return _run(deps)
+    finally:
+        if deps.mcp_host is not None:
+            deps.mcp_host.close()
+
+
+def _run(deps) -> int:
     if not deps.memory.store.available:
         print("失败：PostgreSQL 不可用")
         return 1

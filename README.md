@@ -2,7 +2,7 @@
 
 一条链路：命令行提问，单智能体在模型和工具之间循环，然后给出回答。
 
-计算走 `calculator`，当前时间走 `now`。
+计算走 `calculator`，当前时间走 `now`。普通问答会在系统提示里挂技能目录；需要时模型调用 `skill(name)` 读取 `skills/*/SKILL.md` 正文。
 
 ## 安装
 
@@ -78,6 +78,46 @@ START → memory_gate → semantic_gate
 # 单测；有 PG 时集成测试会自己建表并灌金样例
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m pytest -m integration
+```
+
+## 技能
+
+`SKILLS_DIR` 的相对路径按项目根解析，与从哪个目录启动无关；空则不启用。每个子目录一份 `SKILL.md`，frontmatter 要有 `name` 和 `description`。启动时不读文件；第一次拼目录或调用 `skill` 时扫描，改文件需重启进程。目录不存在、为空、或没有 `*/SKILL.md` 时，不注册 `skill` 工具、提示词不加目录。
+
+```text
+skills/
+├── refund-answer/SKILL.md
+├── discount-calc/SKILL.md
+└── complaint-reply/SKILL.md
+```
+
+新增：在 `skills/<name>/` 放 `SKILL.md`，重启后再问。模型只看到 name + description，正文只在调用 `skill` 后进入上下文。不执行技能里的脚本。
+
+## MCP
+
+`MCP_CONFIG` 指向项目根下的 JSON 配置（例如 `mcp_servers.json`）。留空则不启用、不读文件、不联网。进程内一个后台事件循环线程，每个 server 常驻一个 Client；同步工具调用经 `run_coroutine_threadsafe` 复用该连接。本地名是 `mcp_{server}_{tool}`（非法字符换成 `_`）；调用远端仍用原工具名。`tools/list` 会跟完 `next_cursor`。单台发现失败最多重试 2 次（共 3 次尝试，退避 0.5s / 1.0s，总预算 20 秒），然后 warning 并跳过它，其它 server 和本地工具不受影响。调用失败返回以「错误：」开头的文本。每次 MCP 调用记一条日志（server、远端工具名、ok、duration_ms、result_chars；失败另加 error_type），成功 INFO、失败 WARNING，不记参数、headers 和 Key；成功日志用 `--verbose` 查看。进程退出时关闭 host；运行中断线不会自动重连，需要重启进程。改配置或密钥后也要重启。
+
+每个 server 必须配置 `tools`（远端原名，不带 `mcp_` 前缀）。不写或写 `[]`：默认拒绝，不发现、不暴露。含 `"*"`：暴露该 server 发现到的全部工具。其它情况只暴露列出的名字。鉴权头写在 JSON 里，值用 `${VAR}` 从 `.env` / 进程环境展开；密钥不要写进 JSON。缺变量时跳过该 server。`DASHSCOPE_API_KEY` 是百炼 Key，不是 `LLM_API_KEY`。
+
+```json
+{
+  "servers": {
+    "deepwiki": {
+      "url": "https://mcp.deepwiki.com/mcp",
+      "tools": ["read_wiki_structure", "read_wiki_contents", "ask_wiki_question"]
+    },
+    "bailian": {
+      "url": "https://dashscope.aliyuncs.com/api/v1/mcps/WebSearch/mcp",
+      "headers": { "Authorization": "Bearer ${DASHSCOPE_API_KEY}" },
+      "tools": ["bailian_web_search"]
+    }
+  }
+}
+```
+
+```powershell
+.\.venv\Scripts\python.exe scripts\verify_mcp.py
+.\.venv\Scripts\python.exe scripts\verify_skills.py "用百炼的联网搜索工具查一下 LangGraph 是什么"
 ```
 
 ## 扩展

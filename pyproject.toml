@@ -19,6 +19,8 @@ dependencies = [
     "openai",
     "weaviate-client",
     "jieba",
+    "mcp>=2,<3",
+    "httpx2",
 ]
 
 [project.optional-dependencies]
@@ -38,4 +40,5 @@ agent_app = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not integration'"
 markers = ["integration: 需要本地 PostgreSQL；测试会自己灌金样例"]

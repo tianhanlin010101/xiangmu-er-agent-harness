@@ -59,7 +59,10 @@ class BoomModel:
 
 
 def _deps(model):
-    return build_deps(Settings(llm_api_key="sk-test", postgres_dsn=""), model=model)
+    return build_deps(
+        Settings(llm_api_key="sk-test", postgres_dsn="", mcp_config=""),
+        model=model,
+    )
 
 
 def test_answer_metric_appends_definition() -> None:

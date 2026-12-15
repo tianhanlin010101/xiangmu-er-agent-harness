@@ -56,8 +56,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _run(deps, ctx, args)
     finally:
-        if deps is not None and deps.checkpointer is not None:
-            deps.checkpointer.close()
+        if deps is not None:
+            if deps.mcp_host is not None:
+                deps.mcp_host.close()
+            if deps.checkpointer is not None:
+                deps.checkpointer.close()
 
 
 def _run(deps: Deps, ctx: RunContext, args) -> int:

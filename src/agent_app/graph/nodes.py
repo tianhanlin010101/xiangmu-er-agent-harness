@@ -40,6 +40,9 @@ def call_model(state: AgentState, config: RunnableConfig, *, deps: Deps) -> dict
     block = state.get("memory_prompt") or ""
     if block:
         system = f"{system.rstrip()}\n\n{block}"
+    catalog = deps.skills.catalog()
+    if catalog:
+        system = f"{system.rstrip()}\n\n{catalog}"
 
     payload = [
         SystemMessage(content=system),

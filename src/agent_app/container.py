@@ -19,6 +19,7 @@ from agent_app.memory.long_term import build_store
 from agent_app.memory.short_term import ShortTermMemory
 from agent_app.memory.short_term_store import build_short_store
 from agent_app.semantic.layer import build_semantic_layer
+from agent_app.skills import SkillLibrary
 from agent_app.tasks.store import build_task_store
 from agent_app.tools.builtin import BUILTIN_TOOLS
 
@@ -41,27 +42,73 @@ def _knowledge_tools(settings: Settings):
     return (*BUILTIN_TOOLS, make_kb_tool(retriever, kb_ids))
 
 
+def _agent_tools(settings: Settings, skills: SkillLibrary):
+    tools = _knowledge_tools(settings)
+    root = settings.skills_root
+    if root is not None and root.is_dir() and any(root.glob("*/SKILL.md")):
+        from agent_app.tools.skill import make_skill_tool
+
+        tools = (*tools, make_skill_tool(skills))
+    return tools
+
+
+def _start_mcp(settings: Settings):
+    if not settings.mcp_config.strip():
+        return (), None
+    from agent_app.config import load_env_values
+    from agent_app.mcp import McpHost, load_mcp_servers
+
+    servers = tuple(
+        server
+        for server in load_mcp_servers(settings.mcp_config_path, load_env_values())
+        if server.tools
+    )
+    if not servers:
+        return (), None
+    host = McpHost(servers)
+    try:
+        mcp_tools = host.start()
+    except Exception:
+        host.close()
+        raise
+    if not mcp_tools:
+        host.close()
+        return (), None
+    return mcp_tools, host
+
+
 def build_deps(settings: Settings | None = None, model=None) -> Deps:
     """用途：装配依赖袋。输入：Settings（可空则读 .env）、可选已有模型。输出：冻结 Deps。"""
     resolved = settings if settings is not None else load_settings()
-    resolved_model = model if model is not None else make_model(resolved)
-    semantics = build_semantic_layer(resolved)
-    tools = _knowledge_tools(resolved)
-    tool_map = MappingProxyType({tool.name: tool for tool in tools})
-    memory = MemoryCurator(
-        settings=resolved,
-        store=build_store(resolved.postgres_dsn),
-        model=resolved_model,
-        short_term=ShortTermMemory(resolved.window_turns),
-        short_store=build_short_store(resolved.postgres_dsn),
-    )
-    return Deps(
-        settings=resolved,
-        model=resolved_model,
-        tools=tools,
-        tool_map=tool_map,
-        memory=memory,
-        semantics=semantics,
-        checkpointer=build_checkpointer(resolved),
-        task_store=build_task_store(resolved),
-    )
+    host = None
+    try:
+        resolved_model = model if model is not None else make_model(resolved)
+        semantics = build_semantic_layer(resolved)
+        skills = SkillLibrary(resolved.skills_root)
+        tools = _agent_tools(resolved, skills)
+        mcp_tools, host = _start_mcp(resolved)
+        tools = (*tools, *mcp_tools)
+        tool_map = MappingProxyType({tool.name: tool for tool in tools})
+        memory = MemoryCurator(
+            settings=resolved,
+            store=build_store(resolved.postgres_dsn),
+            model=resolved_model,
+            short_term=ShortTermMemory(resolved.window_turns),
+            short_store=build_short_store(resolved.postgres_dsn),
+        )
+        return Deps(
+            settings=resolved,
+            model=resolved_model,
+            tools=tools,
+            tool_map=tool_map,
+            memory=memory,
+            semantics=semantics,
+            skills=skills,
+            checkpointer=build_checkpointer(resolved),
+            task_store=build_task_store(resolved),
+            mcp_host=host,
+        )
+    except Exception:
+        if host is not None:
+            host.close()
+        raise

@@ -44,6 +44,7 @@ def _pg_settings() -> Settings:
         task_store="postgres",
         memory_enabled=False,
         interrupt_enabled=True,
+        mcp_config="",
     )
 
 

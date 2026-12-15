@@ -17,7 +17,7 @@ CTX = RunContext(tenant_id="demo", store_id="store-1", session_id="s", request_i
 
 
 def _deps(runner=None, layer=None):
-    settings = Settings(llm_api_key="sk-test", postgres_dsn="")
+    settings = Settings(llm_api_key="sk-test", postgres_dsn="", mcp_config="")
     deps = build_deps(settings, model=object())
     if layer is None:
         layer = build_semantic_layer(

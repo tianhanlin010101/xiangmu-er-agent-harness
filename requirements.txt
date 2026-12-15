@@ -9,4 +9,6 @@ pyyaml
 openai
 weaviate-client
 jieba
+mcp>=2,<3
+httpx2
 pytest

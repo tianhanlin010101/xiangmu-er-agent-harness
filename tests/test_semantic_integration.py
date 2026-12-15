@@ -66,7 +66,7 @@ def test_metric_query_signed_november(monkeypatch) -> None:
         "agent_app.graph.semantic.resolve_period",
         lambda period, now=None: (date(2026, 11, 1), date(2026, 12, 1)),
     )
-    deps = build_deps(settings, model=object())
+    deps = build_deps(settings.model_copy(update={"mcp_config": ""}), model=object())
     if not isinstance(deps.semantics.runner, PgRunner):
         pytest.skip("PostgreSQL 不可用")
     ctx = RunContext(

@@ -34,6 +34,8 @@ def _deps():
         postgres_dsn="",
         memory_enabled=False,
         interrupt_enabled=False,
+        skills_dir="",
+        mcp_config="",
     )
     deps = build_deps(settings, model=FakeModel())
     layer = build_semantic_layer(

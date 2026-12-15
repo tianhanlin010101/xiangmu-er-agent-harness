@@ -1,0 +1,15 @@
+{
+  "servers": {
+    "deepwiki": {
+      "url": "https://mcp.deepwiki.com/mcp",
+      "tools": ["read_wiki_structure", "read_wiki_contents", "ask_wiki_question"]
+    },
+    "bailian": {
+      "url": "https://dashscope.aliyuncs.com/api/v1/mcps/WebSearch/mcp",
+      "headers": {
+        "Authorization": "Bearer ${DASHSCOPE_API_KEY}"
+      },
+      "tools": ["bailian_web_search"]
+    }
+  }
+}

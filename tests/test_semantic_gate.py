@@ -16,7 +16,7 @@ CTX = RunContext(tenant_id="demo", store_id="store-1", session_id="gate-s", requ
 
 
 def _deps(**settings_kw):
-    settings = Settings(llm_api_key="sk-test", postgres_dsn="", **settings_kw)
+    settings = Settings(llm_api_key="sk-test", postgres_dsn="", mcp_config="", **settings_kw)
     deps = build_deps(settings, model=object())
     layer = build_semantic_layer(
         settings, runner=FakeRunner([{"month": "2026-11-01", "value": 7800}])

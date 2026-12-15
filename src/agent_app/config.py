@@ -5,13 +5,16 @@
 输出：Settings；缺 Key 或非法值时 load_settings 抛 RuntimeError。
 """
 
+import os
 from pathlib import Path
 from typing import Literal
 
+from dotenv import dotenv_values
 from pydantic import SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+ENV_FILE = PROJECT_ROOT / ".env"
 
 API_KEY_HINT = "复制 .env.example 为 .env，并填入 LLM_API_KEY（DeepSeek 平台申请）"
 
@@ -82,6 +85,25 @@ class Settings(BaseSettings):
     rrf_vector_weight: float = 0.5
     rrf_fts_weight: float = 0.5
     kb_min_vector_score: float = 0.6
+
+    skills_dir: str = "skills"
+    mcp_config: str = ""  # JSON 配置路径；空 = 不启用 MCP
+
+    @property
+    def skills_root(self) -> Path | None:
+        text = self.skills_dir.strip()
+        if not text:
+            return None
+        path = Path(text)
+        return path if path.is_absolute() else PROJECT_ROOT / path
+
+    @property
+    def mcp_config_path(self) -> Path | None:
+        text = self.mcp_config.strip()
+        if not text:
+            return None
+        path = Path(text)
+        return path if path.is_absolute() else PROJECT_ROOT / path
 
     @model_validator(mode="after")
     def _check(self):
@@ -164,3 +186,10 @@ def load_settings() -> Settings:
         if "llm_api_key" in detail or "LLM_API_KEY" in detail or ".env.example" in detail:
             raise RuntimeError(API_KEY_HINT) from exc
         raise RuntimeError(detail) from exc
+
+
+def load_env_values() -> dict[str, str]:
+    """用途：读 .env 再叠加进程环境变量，给 MCP header 的 ${VAR} 展开。"""
+    values = {k: v for k, v in dotenv_values(ENV_FILE).items() if v is not None}
+    values.update(os.environ)
+    return values

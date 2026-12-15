@@ -497,7 +497,10 @@ def test_negative_query_returns_empty() -> None:
     kb_ids = parse_kb_ids(settings.kb_ids)
     if not kb_ids or not settings.postgres_dsn.strip():
         pytest.skip("未配置 KB_IDS 或 POSTGRES_DSN")
-    retriever = build_retriever(settings)
+    try:
+        retriever = build_retriever(settings)
+    except DatabaseUnavailable as exc:
+        pytest.skip(f"PostgreSQL 不可用：{exc}")
     if retriever is None:
         pytest.skip("未配置 POSTGRES_DSN")
     try:
