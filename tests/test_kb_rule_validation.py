@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 
 from agent_app.knowledge.exceptions import RuleInvalid
-from agent_app.knowledge.models import ChunkRule, DEFAULT_SEPARATORS
+from agent_app.knowledge.models import DEFAULT_SEPARATORS, ChunkRule
 from agent_app.knowledge.rule_store import InMemoryRuleStore, default_rule
 from agent_app.knowledge.validation import validate_rule
 

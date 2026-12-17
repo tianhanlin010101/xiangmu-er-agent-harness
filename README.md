@@ -15,6 +15,13 @@ python -m venv .venv
 Copy-Item .env.example .env
 ```
 
+开发依赖（lint / 类型检查 / 固定 pytest 版本）用 `requirements-dev.txt`：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pip install -e . --no-deps
+```
+
 打开 `.env`，填入 DeepSeek 控制台申请的 `LLM_API_KEY`。`LLM_BASE_URL` 不要以 `/` 结尾。
 
 `pip install -e .` 让 `python -m agent_app` 能导入 `src/agent_app`。
@@ -140,6 +147,40 @@ $env:E2E_POSTGRES_DSN = "postgresql://agent:<password>@127.0.0.1:5432/agent_e2e"
 ```
 
 失败时看对应测试临时目录里的 `api.log`（pytest 的 `tmp_path`）；启动 API 必须带 `--log-config deploy/uvicorn-logging.json`，否则 `task_submit` 等 INFO 可能不可见。
+
+## CI 与离线评测
+
+GitHub Actions 在 PR / `main` / `v*` tag 上跑四类门禁：`quality`（ruff、mypy、单元测试）、`integration`（真实 Postgres）、`e2e`（真实 API 进程 + 假 LLM）、`evals`（语义路由、FTS 检索基线、工具选择 cassette 回放）。CI **不**调用真实 LLM、embedding、Weaviate 或外部 MCP。
+
+本地复现：
+
+```powershell
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m mypy src/agent_app
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m pytest -m integration -q
+
+# 离线评测用专用库，不要指向生产库
+$env:POSTGRES_DSN = "postgresql://agent:<password>@127.0.0.1:5432/agent_eval"
+$env:EMBEDDING_ENABLED = "false"
+.\.venv\Scripts\python.exe scripts\seed_semantic_demo.py
+$kb = (.\.venv\Scripts\python.exe scripts\seed_eval_kb.py).Trim()
+$env:KB_IDS = $kb
+.\.venv\Scripts\python.exe scripts\eval_semantic_routing.py
+.\.venv\Scripts\python.exe scripts\eval_retrieval.py --mode fts --kb-id $kb --baseline evals\retrieval_baseline.json
+.\.venv\Scripts\python.exe scripts\eval_tool_selection.py --model-mode replay --cases evals\tool_selection_ci.json --cassette evals\cassettes\tool_selection.json
+```
+
+改了系统提示、工具定义或技能正文后，需要在本地用真实模型重录工具选择 cassette（不要在 CI 里录）：
+
+```powershell
+# 先准备 semantic / KB fixture，并设置 KB_IDS；使用真实 LLM_API_KEY
+.\.venv\Scripts\python.exe scripts\eval_tool_selection.py --record `
+  --cases evals\tool_selection_ci.json `
+  --cassette evals\cassettes\tool_selection.json
+```
+
+cassette 只保存模型文本和 tool_calls，不含密钥。MCP 两个用例不在 PR CI 中。
 
 ## 技能
 

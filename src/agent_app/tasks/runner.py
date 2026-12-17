@@ -34,6 +34,8 @@ class TaskRunner:
     """用途：编排 agent_task + 图 invoke + 记忆写入。"""
 
     def __init__(self, graph, deps: Deps) -> None:
+        if deps.task_store is None:
+            raise RuntimeError("缺少 task_store")
         self.graph = graph
         self.deps = deps
         self.task_store = deps.task_store

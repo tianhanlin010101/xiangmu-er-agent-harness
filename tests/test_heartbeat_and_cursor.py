@@ -8,13 +8,14 @@ import logging
 import threading
 from datetime import datetime, timezone
 
+from test_execution_service import ScriptedRunner, _chat, _resume
+
 from agent_app.api.execution import ExecutionService
 from agent_app.api.observability import ApiMetrics
 from agent_app.api.schemas import decode_cursor, encode_cursor
 from agent_app.api.security import Principal
 from agent_app.deps import RunContext
 from agent_app.tasks.store import FakeTaskStore
-from test_execution_service import ScriptedRunner, _chat, _resume
 
 P = Principal(tenant_id="demo", store_id="store-1", operator_id="api")
 
@@ -53,12 +54,6 @@ class DeferredStopService(ExecutionService):
         self.allow_old_stop = threading.Event()
 
     def _finish_run(self, ctx, handle, status, elapsed, request_id) -> None:
-        if status == "waiting":
-            event = "task_waiting"
-        elif status == "completed":
-            event = "task_completed"
-        else:
-            event = "task_failed" if status == "failed" else "task_end"
         if self._metrics is not None:
             self._metrics.finish_execution(status, elapsed)
         self._release(ctx)

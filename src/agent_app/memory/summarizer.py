@@ -11,6 +11,7 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
+from typing import cast
 
 from langchain_core.language_models import BaseChatModel
 
@@ -209,7 +210,7 @@ def _one_item(raw, fallback_at: datetime | None = None) -> MemoryEntry | None:
         confidence = 0.8
     return MemoryEntry(
         mem_key=key,
-        kind=kind,
+        kind=cast(Kind, kind),
         value=value,
         confidence=confidence,
         updated_at=_parse_dt(raw.get("updated_at")) or fallback_at,

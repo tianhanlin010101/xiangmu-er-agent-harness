@@ -7,6 +7,8 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from test_api_tasks import AUTH, H, _client, _close
+from test_execution_service import ScriptedRunner, _chat, _resume
 
 from agent_app.api.errors import AppError
 from agent_app.api.execution import ExecutionService
@@ -14,8 +16,6 @@ from agent_app.api.observability import ApiMetrics
 from agent_app.api.security import Principal
 from agent_app.tasks.models import TASK_STATUSES
 from agent_app.tasks.store import FakeTaskStore
-from test_api_tasks import AUTH, H, _client, _close
-from test_execution_service import ScriptedRunner, _chat, _resume
 
 P = Principal(tenant_id="demo", store_id="store-1", operator_id="api")
 

@@ -282,6 +282,8 @@ class Ingestor:
                     vector_status="pending" if self.vector_enabled else "skipped",
                 )
                 conn.commit()
+            if run_id is None:
+                raise RuntimeError("入库缺少 run_id")
             self._finish_run(run_id, "succeeded", saved_doc.document_id, len(saved), "")
             return IngestResult(
                 status="inserted",

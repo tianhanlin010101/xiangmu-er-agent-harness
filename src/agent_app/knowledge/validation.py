@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-
 from datetime import date
 
 from agent_app.knowledge.exceptions import ChunkError, ParseError, RuleInvalid

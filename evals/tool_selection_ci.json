@@ -1,0 +1,89 @@
+{
+  "cases": [
+    {
+      "id": "calc-basic",
+      "question": "12*(3+4) 等于多少？",
+      "expect": {
+        "route": "general",
+        "must_calls": [
+          { "tools": ["calculator"] }
+        ]
+      }
+    },
+    {
+      "id": "now-time",
+      "question": "现在几点？",
+      "expect": {
+        "route": "general",
+        "must_calls": [
+          { "tools": ["now"] }
+        ]
+      }
+    },
+    {
+      "id": "kb-search",
+      "question": "运费险怎么赔付？",
+      "expect": {
+        "route": "general",
+        "must_calls": [
+          { "tools": ["kb_search"] }
+        ]
+      }
+    },
+    {
+      "id": "refund-skill",
+      "question": "退款多久到账？",
+      "expect": {
+        "route": "general",
+        "must_calls": [
+          { "tools": ["skill"], "args": { "name": "refund-answer" } }
+        ]
+      }
+    },
+    {
+      "id": "discount-skill",
+      "question": "原价 199 元，满 200 减 30 元，实付多少？",
+      "expect": {
+        "route": "general",
+        "must_calls": [
+          { "tools": ["skill"], "args": { "name": "discount-calc" } },
+          { "tools": ["calculator"] }
+        ]
+      }
+    },
+    {
+      "id": "complaint-skill",
+      "question": "帮我写一条差评回复：快递太慢了",
+      "expect": {
+        "route": "general",
+        "must_calls": [
+          { "tools": ["skill"], "args": { "name": "complaint-reply" } }
+        ]
+      }
+    },
+    {
+      "id": "metric-signed",
+      "question": "上月签收收入是多少？",
+      "expect": {
+        "route": "metric",
+        "expect_no_tools": true
+      }
+    },
+    {
+      "id": "metric-none",
+      "question": "利润是多少",
+      "expect": {
+        "route": "none",
+        "expect_no_tools": true
+      }
+    },
+    {
+      "id": "no-tool-hello",
+      "question": "你好",
+      "expect": {
+        "route": "general",
+        "expect_no_tools": true
+      }
+    }
+  ]
+}

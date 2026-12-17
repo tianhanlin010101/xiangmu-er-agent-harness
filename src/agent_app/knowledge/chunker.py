@@ -355,10 +355,10 @@ def _split_table_rows(
     out: list[ChunkDraft] = []
     for group in groups:
         text = prefix + "\n" + "\n".join(group)
-        extra: dict = {"table": True}
+        meta: dict = {"table": True}
         if len(text) < rule.min_chunk_size:
-            extra["short"] = True
-        out.append(_draft(section, text, block, extra))
+            meta["short"] = True
+        out.append(_draft(section, text, block, meta))
     return out
 
 

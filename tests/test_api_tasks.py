@@ -6,13 +6,13 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
+from test_api_skeleton import FakeCloser, _fake_deps
+from test_execution_service import ScriptedRunner
 
 from agent_app.api.execution import ExecutionService
 from agent_app.api.main import create_app
 from agent_app.deps import RunContext
 from agent_app.tasks.store import FakeTaskStore
-from test_api_skeleton import FakeCloser, _fake_deps
-from test_execution_service import ScriptedRunner
 
 AUTH = {"X-API-Key": "test-secret"}
 
@@ -434,8 +434,8 @@ def test_task_list_readyz_metrics_and_waiting_ttl() -> None:
 
 
 def test_prod_env_fails_without_postgres_or_key() -> None:
-    from fastapi.testclient import TestClient
     import pytest
+    from fastapi.testclient import TestClient
 
     def settings_loader():
         return SimpleNamespace(

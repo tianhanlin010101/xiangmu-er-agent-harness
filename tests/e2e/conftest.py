@@ -6,11 +6,11 @@ import os
 
 import psycopg
 import pytest
+from fake_llm import FakeLlmServer
+from harness import ApiHarness
 from psycopg.rows import dict_row
 
 from agent_app.semantic.seed import seed_fixture
-from fake_llm import FakeLlmServer
-from harness import ApiHarness
 
 
 def pytest_collection_modifyitems(config, items) -> None:

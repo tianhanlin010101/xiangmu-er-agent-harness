@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from uuid import UUID
 
-
 DEFAULT_SEPARATORS = ["\n\n", "\n", "。", "！", "？", "；", ""]
 DEFAULT_HEADING_LEVELS = [2, 3]
 

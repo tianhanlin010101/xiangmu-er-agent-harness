@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from pydantic import SecretStr, ValidationError
+from test_execution_service import ScriptedRunner, _chat
 
 from agent_app.api.errors import AppError
 from agent_app.api.execution import ExecutionService
@@ -16,7 +17,6 @@ from agent_app.api.security import Principal
 from agent_app.config import Settings
 from agent_app.deps import RunContext
 from agent_app.tasks.store import FakeTaskStore
-from test_execution_service import ScriptedRunner, _chat
 
 P = Principal(tenant_id="demo", store_id="store-1", operator_id="api")
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)

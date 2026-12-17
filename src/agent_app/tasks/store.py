@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import copy
 import threading
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from agent_app.config import Settings
 from agent_app.deps import RunContext
@@ -18,6 +19,8 @@ from agent_app.memory.long_term import CONNECT_TIMEOUT
 from agent_app.tasks.models import TASK_STATUSES, IdempotencyRecord, Task
 
 AcceptKind = Literal["created", "replay", "conflict", "rejected"]
+TaskList = list[Task]
+TaskPage = tuple[TaskList, tuple[datetime, str] | None]
 
 
 class TaskStore(Protocol):
@@ -42,7 +45,7 @@ class TaskStore(Protocol):
 
     def list(
         self, ctx: RunContext, statuses: tuple[str, ...] | None = None
-    ) -> list[Task]: ...
+    ) -> TaskList: ...
 
     def list_page(
         self,
@@ -53,7 +56,7 @@ class TaskStore(Protocol):
         statuses: tuple[str, ...] | None = None,
         limit: int = 20,
         cursor: tuple[datetime, str] | None = None,
-    ) -> tuple[list[Task], tuple[datetime, str] | None]: ...
+    ) -> TaskPage: ...
 
     def mark_waiting(
         self,
@@ -187,7 +190,7 @@ class NullTaskStore:
 
     def list(
         self, ctx: RunContext, statuses: tuple[str, ...] | None = None
-    ) -> list[Task]:
+    ) -> TaskList:
         prefix = (ctx.tenant_id, ctx.store_id, ctx.session_id)
         with self._lock:
             items = [
@@ -207,7 +210,7 @@ class NullTaskStore:
         statuses: tuple[str, ...] | None = None,
         limit: int = 20,
         cursor: tuple[datetime, str] | None = None,
-    ) -> tuple[list[Task], tuple[datetime, str] | None]:
+    ) -> TaskPage:
         prefix = (tenant_id, store_id, session_id)
         with self._lock:
             items = [
@@ -601,7 +604,7 @@ class PgTaskStore:
 
     def list(
         self, ctx: RunContext, statuses: tuple[str, ...] | None = None
-    ) -> list[Task]:
+    ) -> TaskList:
         items, _nxt = self.list_page(
             ctx.tenant_id,
             ctx.store_id,
@@ -621,7 +624,7 @@ class PgTaskStore:
         statuses: tuple[str, ...] | None = None,
         limit: int = 20,
         cursor: tuple[datetime, str] | None = None,
-    ) -> tuple[list[Task], tuple[datetime, str] | None]:
+    ) -> TaskPage:
         sql = """
         SELECT * FROM agent_task
         WHERE tenant_id = %s AND store_id = %s AND session_id = %s
@@ -973,14 +976,16 @@ class PgTaskStore:
                 conn.commit()
             except UniqueViolation:
                 conn.rollback()
-                rec = self.get_idempotency(
+                replay = self.get_idempotency(
                     ctx.tenant_id, ctx.store_id, operator_id, "chat", idem_key, now
                 )
-                if rec is None:
+                if replay is None:
                     return "conflict", None
-                if rec.request_hash != request_hash:
+                if replay.request_hash != request_hash:
                     return "conflict", None
-                return "replay", self.get_by_task_id(rec.task_id, ctx.tenant_id, ctx.store_id)
+                return "replay", self.get_by_task_id(
+                    replay.task_id, ctx.tenant_id, ctx.store_id
+                )
         return "created", self.get(ctx, task_id)
 
     def accept_resume(
@@ -1079,12 +1084,14 @@ class PgTaskStore:
                 return "created", _row_to_task(claimed)
             except UniqueViolation:
                 conn.rollback()
-                rec = self.get_idempotency(
+                replay = self.get_idempotency(
                     ctx.tenant_id, ctx.store_id, operator_id, "resume", idem_key, now
                 )
-                if rec is None or rec.request_hash != request_hash:
+                if replay is None or replay.request_hash != request_hash:
                     return "conflict", None
-                return "replay", self.get_by_task_id(rec.task_id, ctx.tenant_id, ctx.store_id)
+                return "replay", self.get_by_task_id(
+                    replay.task_id, ctx.tenant_id, ctx.store_id
+                )
 
     def _get_in_conn(self, conn, task_id: str, tenant_id: str, store_id: str) -> Task | None:
         row = conn.execute(
@@ -1129,28 +1136,10 @@ def _page_key(task: Task) -> tuple[datetime, str]:
     return (created, task.task_id)
 
 
-def _replace(task: Task, **changes) -> Task:
-    data = {
-        "task_id": task.task_id,
-        "session_id": task.session_id,
-        "tenant_id": task.tenant_id,
-        "store_id": task.store_id,
-        "thread_id": task.thread_id,
-        "status": task.status,
-        "question": task.question,
-        "answer": task.answer,
-        "interrupt_payload": task.interrupt_payload,
-        "error": task.error,
-        "created_at": task.created_at,
-        "updated_at": _now(),
-        "completed_at": task.completed_at,
-        "owner": task.owner,
-        "lease_expires_at": task.lease_expires_at,
-        "heartbeat_at": task.heartbeat_at,
-        "waiting_expires_at": task.waiting_expires_at,
-    }
-    data.update(changes)
-    return Task(**data)
+def _replace(task: Task, **changes: Any) -> Task:
+    if "updated_at" not in changes:
+        changes["updated_at"] = _now()
+    return replace(task, **changes)
 
 
 def _row_to_task(row) -> Task:

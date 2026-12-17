@@ -231,7 +231,8 @@ def require_api_runtime(settings) -> None:
 def load_settings() -> Settings:
     """用途：读 .env 得到 Settings。输入：ENV_FILE。输出：Settings 或 RuntimeError 说明。"""
     try:
-        return Settings(_env_file=ENV_FILE)
+        # llm_api_key 来自环境 / .env；mypy 把构造函数当成缺必填参数。
+        return Settings()  # type: ignore[call-arg]
     except ValidationError as exc:
         detail = str(exc)
         if "llm_api_key" in detail or "LLM_API_KEY" in detail or ".env.example" in detail:

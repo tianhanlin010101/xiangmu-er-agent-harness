@@ -6,7 +6,6 @@ import threading
 import uuid
 
 import pytest
-
 from harness import utcnow
 
 pytestmark = pytest.mark.e2e

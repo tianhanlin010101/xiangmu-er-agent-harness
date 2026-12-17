@@ -42,8 +42,8 @@ def build_checkpointer(settings: Settings) -> CheckpointerRuntime | None:
 
         return CheckpointerRuntime(InMemorySaver())
 
-    from langgraph.checkpoint.postgres import PostgresSaver
     import psycopg
+    from langgraph.checkpoint.postgres import PostgresSaver
     from psycopg.rows import dict_row
     from psycopg_pool import ConnectionPool
 

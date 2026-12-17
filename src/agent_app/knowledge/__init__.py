@@ -2,8 +2,8 @@
 
 from agent_app.knowledge.factory import build_ingestor
 from agent_app.knowledge.ingestion import (
-    IngestResult,
     Ingestor,
+    IngestResult,
     format_batch_summary,
     format_ingest_result,
 )

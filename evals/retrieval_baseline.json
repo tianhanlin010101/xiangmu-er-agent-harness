@@ -1,0 +1,11 @@
+{
+  "k": 5,
+  "mode": "fts",
+  "recall_at_k": 1.0,
+  "mrr": 0.8036,
+  "neg_hits": 6,
+  "neg_hit_rate": 0.6,
+  "pos_n": 14,
+  "neg_n": 10,
+  "hits_n": 14
+}

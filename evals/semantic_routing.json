@@ -1,0 +1,84 @@
+{
+  "cases": [
+    {
+      "id": "income-ambiguous",
+      "question": "上月收入多少",
+      "expect": {
+        "route": "ambiguous",
+        "metric_ids": ["revenue.gmv", "revenue.signed", "revenue.confirmed", "revenue.cash"],
+        "period": "last_month",
+        "assumed": false
+      }
+    },
+    {
+      "id": "yingshou-ambiguous",
+      "question": "营收",
+      "expect": {
+        "route": "ambiguous",
+        "metric_ids": ["revenue.signed", "revenue.confirmed"]
+      }
+    },
+    {
+      "id": "signed-metric",
+      "question": "签收收入",
+      "expect": {
+        "route": "metric",
+        "metric_id": "revenue.signed",
+        "period": "last_month",
+        "assumed": true
+      }
+    },
+    {
+      "id": "signed-exact-id",
+      "question": "revenue.signed",
+      "expect": {
+        "route": "metric",
+        "metric_id": "revenue.signed"
+      }
+    },
+    {
+      "id": "profit-none",
+      "question": "利润是多少",
+      "expect": {
+        "route": "none",
+        "reason_contains": ["没有找到认证指标"]
+      }
+    },
+    {
+      "id": "last-year-unsupported",
+      "question": "去年收入",
+      "expect": {
+        "route": "none",
+        "reason_contains": ["暂不支持"],
+        "metric_ids": []
+      }
+    },
+    {
+      "id": "hello-general",
+      "question": "你好",
+      "expect": {
+        "route": "general"
+      }
+    },
+    {
+      "id": "calc-general",
+      "question": "12*(3+4) 等于多少",
+      "expect": {
+        "route": "general"
+      }
+    },
+    {
+      "id": "period-from-history",
+      "question": "签收收入",
+      "history": [
+        {"user": "本月收入多少", "assistant": "请选择一个口径"}
+      ],
+      "expect": {
+        "route": "metric",
+        "metric_id": "revenue.signed",
+        "period": "this_month",
+        "assumed": false
+      }
+    }
+  ]
+}

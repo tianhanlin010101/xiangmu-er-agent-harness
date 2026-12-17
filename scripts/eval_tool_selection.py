@@ -18,8 +18,125 @@ from agent_app.container import build_deps
 from agent_app.deps import Deps, RunContext
 from agent_app.graph.builder import build_react
 from agent_app.knowledge.exceptions import DatabaseUnavailable
+from agent_app.llm.factory import make_model
 
 _ARGS_LIMIT = 80
+
+
+def _dump_ai(message) -> dict:
+    tool_calls = []
+    for call in getattr(message, "tool_calls", None) or []:
+        if isinstance(call, dict):
+            tool_calls.append(
+                {
+                    "name": str(call.get("name") or ""),
+                    "args": dict(call.get("args") or {})
+                    if isinstance(call.get("args"), dict)
+                    else {},
+                    "id": str(call.get("id") or ""),
+                    "type": str(call.get("type") or "tool_call"),
+                }
+            )
+        else:
+            raw_args = getattr(call, "args", None)
+            tool_calls.append(
+                {
+                    "name": str(getattr(call, "name", "") or ""),
+                    "args": dict(raw_args) if isinstance(raw_args, dict) else {},
+                    "id": str(getattr(call, "id", "") or ""),
+                    "type": "tool_call",
+                }
+            )
+    content = getattr(message, "content", "")
+    if not isinstance(content, str):
+        content = json.dumps(content, ensure_ascii=False)
+    return {"content": content, "tool_calls": tool_calls}
+
+
+def _load_ai(payload: dict) -> AIMessage:
+    return AIMessage(
+        content=str(payload.get("content") or ""),
+        tool_calls=list(payload.get("tool_calls") or []),
+    )
+
+
+class ReplayChatModel:
+    """按 case id 回放预先录制的 AIMessage，不创建真实模型。"""
+
+    def __init__(self, cases: dict[str, list[dict]]) -> None:
+        self.cases = cases
+        self._case_id = ""
+        self._index = 0
+
+    @classmethod
+    def from_path(cls, path: Path) -> ReplayChatModel:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        cases = payload.get("cases") if isinstance(payload, dict) else None
+        if not isinstance(cases, dict):
+            raise ValueError(f"cassette 缺少 cases：{path}")
+        return cls(cases)
+
+    def set_case(self, case_id: str) -> None:
+        if case_id not in self.cases:
+            raise RuntimeError(f"cassette 缺少用例 {case_id}")
+        self._case_id = case_id
+        self._index = 0
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def invoke(self, payload, config=None, **kwargs):
+        if not self._case_id:
+            raise RuntimeError("未选择 cassette 用例")
+        sequence = self.cases[self._case_id]
+        if self._index >= len(sequence):
+            raise RuntimeError(f"cassette 用例 {self._case_id} 响应耗尽")
+        item = sequence[self._index]
+        self._index += 1
+        if not isinstance(item, dict):
+            raise RuntimeError(f"cassette 用例 {self._case_id} 含非法响应")
+        return _load_ai(item)
+
+
+class RecordingChatModel:
+    """包装真实模型，把 bind_tools/invoke 的 AIMessage 写入 cassette。"""
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+        self.cases: dict[str, list[dict]] = {}
+        self.turns: list[dict] = []
+        self._case_id = ""
+
+    def begin(self, case_id: str) -> None:
+        self._case_id = case_id
+        self.turns = []
+
+    def end(self) -> None:
+        self.cases[self._case_id] = list(self.turns)
+        self.turns = []
+        self._case_id = ""
+
+    def bind_tools(self, tools, **kwargs):
+        return _InvokeRecorder(self.inner.bind_tools(tools, **kwargs), self)
+
+    def invoke(self, payload, config=None, **kwargs):
+        message = self.inner.invoke(payload, config=config, **kwargs)
+        self.turns.append(_dump_ai(message))
+        return message
+
+
+class _InvokeRecorder:
+    def __init__(self, inner, parent: RecordingChatModel) -> None:
+        self.inner = inner
+        self.parent = parent
+
+    def bind_tools(self, tools, **kwargs):
+        return _InvokeRecorder(self.inner.bind_tools(tools, **kwargs), self.parent)
+
+    def invoke(self, payload, config=None, **kwargs):
+        message = self.inner.invoke(payload, config=config, **kwargs)
+        self.parent.turns.append(_dump_ai(message))
+        return message
 
 
 def _use_utf8_when_piped() -> None:
@@ -178,22 +295,52 @@ def main(argv: list[str] | None = None) -> int:
         help="用例 JSON 路径",
     )
     parser.add_argument("--repeat", type=int, default=1, help="每条用例重复次数")
+    parser.add_argument(
+        "--model-mode",
+        choices=["live", "replay"],
+        default="live",
+        help="live 调真实模型；replay 回放 cassette",
+    )
+    parser.add_argument("--cassette", default="", help="模型响应 cassette 路径")
+    parser.add_argument(
+        "--record",
+        action="store_true",
+        help="本地录制真实模型响应到 --cassette；CI 不要使用",
+    )
     args = parser.parse_args(argv)
     if args.repeat < 1:
         print("失败：--repeat 必须 >= 1")
         return 1
+    if args.record and args.model_mode == "replay":
+        print("失败：--record 不能与 --model-mode replay 同时使用")
+        return 1
+    if args.record and not args.cassette:
+        print("失败：--record 需要 --cassette")
+        return 1
+    if args.model_mode == "replay" and not args.cassette:
+        print("失败：replay 需要 --cassette")
+        return 1
 
     deps = None
+    recorder: RecordingChatModel | None = None
+    replay: ReplayChatModel | None = None
     try:
         try:
             cases = _load_cases(Path(args.cases))
             settings = load_settings()
+            injected = None
+            if args.model_mode == "replay":
+                replay = ReplayChatModel.from_path(Path(args.cassette))
+                injected = replay
+            elif args.record:
+                recorder = RecordingChatModel(make_model(settings))
+                injected = recorder
             try:
-                deps = build_deps(settings)
+                deps = build_deps(settings, model=injected)
             except DatabaseUnavailable as exc:
                 print(f"知识库不可用，已跳过 kb_search（{exc}）")
                 settings = settings.model_copy(update={"kb_ids": ""})
-                deps = build_deps(settings)
+                deps = build_deps(settings, model=injected)
         except (OSError, json.JSONDecodeError, RuntimeError, ValueError) as exc:
             print(str(exc))
             return 1
@@ -213,6 +360,16 @@ def main(argv: list[str] | None = None) -> int:
             repeats = args.repeat
             for index in range(repeats):
                 label = case["id"] if repeats == 1 else f"{case['id']}#{index + 1}"
+                if replay is not None:
+                    try:
+                        replay.set_case(case["id"])
+                    except RuntimeError as exc:
+                        failed += 1
+                        total += 1
+                        print(f"[FAIL] {label} route=- calls=- ({exc})")
+                        continue
+                if recorder is not None:
+                    recorder.begin(case["id"])
                 try:
                     result = _run_case(graph, deps, case["question"])
                     route = str(result.get("semantic_route") or "")
@@ -221,7 +378,9 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception as exc:  # noqa: BLE001
                     route = "-"
                     calls = []
-                    ok, detail = False, f"{type(exc).__name__}"
+                    ok, detail = False, f"{type(exc).__name__}: {exc}"
+                if recorder is not None:
+                    recorder.end()
                 total += 1
                 rendered = _format_calls(calls)
                 if ok:
@@ -231,6 +390,14 @@ def main(argv: list[str] | None = None) -> int:
                     failed += 1
                     extra = f" ({detail})" if detail else ""
                     print(f"[FAIL] {label} route={route or '-'} calls={rendered}{extra}")
+        if recorder is not None:
+            Path(args.cassette).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.cassette).write_text(
+                json.dumps({"version": 1, "cases": recorder.cases}, ensure_ascii=False, indent=2)
+                + "\n",
+                encoding="utf-8",
+            )
+            print(f"已写入 cassette {args.cassette}")
         print(f"pass {passed}/{total}, skipped {skipped}, repeat={args.repeat}")
         return 0 if failed == 0 and skipped == 0 else 1
     finally:
