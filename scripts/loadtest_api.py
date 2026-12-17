@@ -67,7 +67,7 @@ def _git_sha() -> str:
 def _git_dirty() -> bool:
     try:
         out = subprocess.check_output(
-            ["git", "status", "--porcelain"],
+            ["git", "status", "--porcelain", "--untracked-files=no"],
             cwd=_repo_root(),
             text=True,
             timeout=5,
