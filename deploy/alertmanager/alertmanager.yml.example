@@ -1,0 +1,10 @@
+route:
+  receiver: ops
+  group_by: [alertname, severity]
+  repeat_interval: 4h
+
+receivers:
+  - name: ops
+    webhook_configs:
+      - url: "https://your-webhook.example/alert"
+        send_resolved: true

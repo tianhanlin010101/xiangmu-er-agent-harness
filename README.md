@@ -182,6 +182,25 @@ $env:KB_IDS = $kb
 
 cassette 只保存模型文本和 tool_calls，不含密钥。MCP 两个用例不在 PR CI 中。
 
+## 生产部署与压测
+
+根目录 `docker-compose.yml` 只给本地开发用的 Postgres/Weaviate。生产栈在 `deploy/compose.prod.yml`：Caddy 对外 80/443，API / Postgres / Weaviate / Prometheus / Alertmanager 不进公网。密钥用 Docker secrets，不要写进 Compose 或镜像。Docker 29 + WSL 上内嵌 DNS `127.0.0.11` 可能超时，Compose 用固定 IP 和 `extra_hosts` 把服务名写进 `/etc/hosts`。
+
+```powershell
+# 先停开发栈，避免卷和端口混用
+# 准备 deploy/.env（从 deploy/.env.example 复制）和 deploy/secrets/*（权限 600）
+# 复制 deploy/alertmanager/alertmanager.yml.example 为 deploy/alertmanager/alertmanager.yml
+docker compose -f deploy/compose.prod.yml --env-file deploy/.env up -d --build
+```
+
+压测用独立项目 `deploy/compose.loadtest.yml`：真实 API 镜像 + 真实 Postgres + 假 LLM，直连 `127.0.0.1:8001`，不走 Caddy，不用生产密钥。
+
+```powershell
+Copy-Item deploy\loadtest\.env.loadtest.example deploy\loadtest\.env.loadtest
+docker compose -f deploy/compose.loadtest.yml --env-file deploy/loadtest/.env.loadtest up -d --build
+.\.venv\Scripts\python.exe scripts\loadtest_api.py --base-url http://127.0.0.1:8001 --api-key loadtest-api-key --requests 40 --concurrency 4 --fresh-metrics --output docs\loadtest-0.3.0.md
+```
+
 ## 技能
 
 `SKILLS_DIR` 的相对路径按项目根解析，与从哪个目录启动无关；空则不启用。每个子目录一份 `SKILL.md`，frontmatter 要有 `name` 和 `description`。启动时不读文件；第一次拼目录或调用 `skill` 时扫描，改文件需重启进程。目录不存在、为空、或没有 `*/SKILL.md` 时，不注册 `skill` 工具、提示词不加目录。

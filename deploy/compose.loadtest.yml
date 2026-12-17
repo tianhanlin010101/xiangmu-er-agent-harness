@@ -1,0 +1,82 @@
+name: agent-loadtest
+
+# Docker 29 + WSL 内嵌 DNS 127.0.0.11 可能超时；固定 IP + extra_hosts 写入 /etc/hosts。
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.10.0/24
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: agent
+      POSTGRES_PASSWORD: ${LOADTEST_POSTGRES_PASSWORD}
+      POSTGRES_DB: agent_loadtest
+    volumes:
+      - loadtest_pgdata:/var/lib/postgresql/data
+    networks:
+      default:
+        ipv4_address: 172.30.10.10
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent -d agent_loadtest"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  fake-llm:
+    image: python:3.11-slim-bookworm
+    command: ["python", "/app/fake_llm.py", "--host", "0.0.0.0", "--port", "9000", "--delay-ms", "500"]
+    volumes:
+      - ./loadtest/fake_llm.py:/app/fake_llm.py:ro
+    networks:
+      default:
+        ipv4_address: 172.30.10.11
+
+  api:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: agent-harness-api:0.3.0
+    environment:
+      APP_ENV: prod
+      TASK_STORE: postgres
+      CHECKPOINTER: postgres
+      POSTGRES_DSN: postgresql://agent:${LOADTEST_POSTGRES_PASSWORD}@postgres:5432/agent_loadtest
+      CHECKPOINT_DSN: postgresql://agent:${LOADTEST_POSTGRES_PASSWORD}@postgres:5432/agent_loadtest
+      API_KEY: ${LOADTEST_API_KEY}
+      LLM_API_KEY: loadtest-key
+      LLM_BASE_URL: http://fake-llm:9000/v1
+      LLM_PROVIDER: deepseek
+      LLM_MODEL: deepseek-flash
+      LLM_MAX_RETRIES: "0"
+      SKILLS_DIR: /app/skills
+      MCP_CONFIG: ""
+      EMBEDDING_ENABLED: "false"
+      KB_IDS: ""
+      SEMANTIC_ENABLED: "false"
+      API_MAX_CONCURRENCY: "4"
+      API_TENANT_ID: demo
+      API_STORE_ID: store-1
+      API_OPERATOR_ID: loadtest
+    ports:
+      - "127.0.0.1:8001:8000"
+    extra_hosts:
+      - "postgres:172.30.10.10"
+      - "fake-llm:172.30.10.11"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      fake-llm:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 30s
+    stop_grace_period: 25s
+
+volumes:
+  loadtest_pgdata:

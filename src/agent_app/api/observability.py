@@ -9,6 +9,27 @@ from agent_app.tasks.models import TASK_STATUSES
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 _NAN = float("nan")
 _EXEC_OUTCOMES = ("completed", "waiting", "failed")
+HTTP_DURATION_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
+EXECUTION_DURATION_BUCKETS = (
+    0.1,
+    0.25,
+    0.5,
+    1,
+    2,
+    3,
+    5,
+    8,
+    10,
+    15,
+    20,
+    30,
+    45,
+    60,
+    90,
+    120,
+    180,
+    300,
+)
 
 
 class ApiMetrics:
@@ -26,6 +47,7 @@ class ApiMetrics:
             "agent_http_request_duration_seconds",
             "HTTP 耗时",
             ["method", "route"],
+            buckets=HTTP_DURATION_BUCKETS,
             registry=self.registry,
         )
         self.tasks_accepted = Counter(
@@ -42,6 +64,7 @@ class ApiMetrics:
         self.execution_duration = Histogram(
             "agent_task_execution_duration_seconds",
             "一次执行耗时",
+            buckets=EXECUTION_DURATION_BUCKETS,
             registry=self.registry,
         )
         self.reaper_leases = Counter(
