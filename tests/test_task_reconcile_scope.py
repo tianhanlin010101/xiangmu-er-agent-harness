@@ -55,3 +55,23 @@ def test_reconcile_scope_tenant_store() -> None:
     assert store.get(a, "task-a").status == "failed"
     assert store.get(b, "task-b").status == "running"
     assert store.get(c, "task-c").status == "running"
+
+
+def test_reconcile_skips_leased_api_tasks() -> None:
+    store = FakeTaskStore()
+    a = RunContext("t", "s", "session-a", "r1")
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    store.create(a, "cli-task", "收入")
+    store.create(
+        a,
+        "api-task",
+        "收入",
+        owner="host-1",
+        lease_expires_at=now + timedelta(seconds=30),
+    )
+    changed = store.reconcile_running(a)
+    assert changed == 1
+    assert store.get(a, "cli-task").status == "failed"
+    assert store.get(a, "api-task").status == "running"

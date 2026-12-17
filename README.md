@@ -19,6 +19,52 @@ Copy-Item .env.example .env
 
 `pip install -e .` 让 `python -m agent_app` 能导入 `src/agent_app`。
 
+记忆和知识库需要 Postgres；向量检索还需要 Weaviate。一条命令拉齐（映射 `5432`、`8080`、`50051`，和 `.env.example` 默认地址一致）：
+
+```powershell
+docker compose up -d
+```
+
+Windows 上如果 `docker` 不在 PATH，用 `wsl docker compose up -d`。本机已有同名容器 `agent-memory-pg` / `weaviate` 时先停掉再起。停服务：`docker compose down`（加 `-v` 会清数据卷）。
+
+## HTTP
+
+聊天走任务式接口：提交立即 `202`，客户端轮询查询。执行在 **API 进程内的有界线程池**，不要加 `--workers`（会话锁是进程内的，多进程不会共享）。启动会走和 CLI 相同的 `build_deps`（需要合法 `.env`）：
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn agent_app.api.main:app --host 127.0.0.1 --port 8000
+```
+
+`APP_ENV=prod` 时必须 `TASK_STORE=postgres`、`CHECKPOINTER=postgres` 且配置非空 `API_KEY`，否则进程启动失败。`dev` / `test` 允许内存任务表。
+
+业务接口请求头带 `X-API-Key`（值来自 `.env` 的 `API_KEY`）。`POST /v1/chat` 和 `POST /v1/resume` **必须**带 `Idempotency-Key`（1–128 位字母、数字、`.`、`_`、`-`）。同一调用方、同一接口、同一 key：内容相同则重放同一任务（仍 202），内容不同则 409 `idempotency_conflict`。并发同 key 的重放依赖单进程内锁；多 worker 不在范围内。`API_KEY` 为空时 `/healthz`、`/readyz` 仍可用，其它接口返回 401。租户 / 店铺 / 操作人只来自配置，不要放进请求体。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/healthz` | 探活，不鉴权，不查外部依赖 |
+| GET | `/readyz` | 任务存储 `ping`；失败 503 |
+| GET | `/metrics` | Prometheus 文本；需要 API Key |
+| POST | `/v1/chat` | 提问；可选 `session_id`；`202` + 任务快照 |
+| GET | `/v1/tasks` | 按 `session_id` 列表，可选 `status` / `limit` / `cursor` |
+| GET | `/v1/tasks/{task_id}` | 查询状态；完成带 `answer`，等待带 `interrupt` 与 `waiting_expires_at` |
+| POST | `/v1/tasks/{task_id}/resume` | 提交口径选择 |
+| POST | `/v1/tasks/{task_id}/cancel` | 取消 `waiting` 任务（`running` 不能取消） |
+
+状态：`running` / `waiting` / `completed` / `cancelled` / `failed` / `expired`。同一 `session_id` 同时只允许一个 `running` 或 `waiting`；`expired` 不再阻塞。全局并发满返回 429。失败任务的 `error` 固定为「任务执行失败」。
+
+API 任务有进程 `owner` 和租约：心跳续租；进程崩溃后租约到期，清理器把 `running` 标为 `failed`（**不自动重跑**）。API 任务进入 `waiting` 时写入 `waiting_expires_at`，过期变为 `expired`。CLI 任务不带租约，清理器不处理；CLI 对账也跳过带租约的 API 任务。同一 session 不要同时跑 API 和 CLI。
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/healthz
+$headers = @{ "X-API-Key" = "你的 API_KEY"; "Idempotency-Key" = "chat-1" }
+$body = @{ question = "12*(3+4) 等于多少"; session_id = "s-1" } | ConvertTo-Json
+$task = Invoke-RestMethod -Method Post http://127.0.0.1:8000/v1/chat -Headers $headers -ContentType "application/json" -Body $body
+Invoke-RestMethod http://127.0.0.1:8000/v1/tasks/$($task.task_id) -Headers @{ "X-API-Key" = "你的 API_KEY" }
+Invoke-RestMethod "http://127.0.0.1:8000/v1/tasks?session_id=s-1" -Headers @{ "X-API-Key" = "你的 API_KEY" }
+```
+
+命令行 `python -m agent_app` 行为不变。
+
 ## 运行
 
 ```powershell
@@ -54,7 +100,7 @@ START → memory_gate → semantic_gate
                          └─ general   → agent ⇄ tools → END
 ```
 
-多口径时图会停在 `wait_choice`，交互里直接回复名称、`metric_id`、序号或「第一个」。`--no-interrupt` 或 `INTERRUPT_ENABLED=false` 时仍是列出候选后结束。默认检查点是进程内 `InMemorySaver`，任务表在内存；`CHECKPOINTER=postgres` 且 `TASK_STORE=postgres` 时，`task_id` 当 `thread_id`，关机后可用 `--session` + `--list-tasks` / `--resume` / `--cancel` 接着选。记忆仍按 `session_id`，完成才写入。启动时 `reconcile_running` 只把当前 `--session` 里残留的 running 标 failed（waiting 不动）；同一会话不要开两个进程。
+多口径时图会停在 `wait_choice`，交互里直接回复名称、`metric_id`、序号或「第一个」。`--no-interrupt` 或 `INTERRUPT_ENABLED=false` 时仍是列出候选后结束。默认检查点是进程内 `InMemorySaver`，任务表在内存；`CHECKPOINTER=postgres` 且 `TASK_STORE=postgres` 时，`task_id` 当 `thread_id`，关机后可用 `--session` + `--list-tasks` / `--resume` / `--cancel` 接着选。记忆仍按 `session_id`，完成才写入。启动时 `reconcile_running` 只把当前 `--session` 里**没有租约**的 CLI running 标 failed（waiting 与 API 租约任务不动）；同一会话不要同时开 CLI 和 API，也不要开两个 CLI 进程。
 
 - **短期**：全部轮次写入 `memory_turn`；内存只保留最近 10 轮。召回先读内存，进程冷启动按 `--session` 从 PG 恢复窗口。不传 `--session` 只保证当前进程。
 - **长期**：按租户/店铺共享。`memory_batch` 只追加每 10 轮的归纳；`memory_entry` 保存当前态，同 key 以时间最新覆盖。换会话仍能召回店铺规矩。满 10 轮写入后若进程中断，下次加载同一会话会补跑归纳。

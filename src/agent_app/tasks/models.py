@@ -5,6 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
+TASK_STATUSES = (
+    "running",
+    "waiting",
+    "completed",
+    "cancelled",
+    "failed",
+    "expired",
+)
+ACTIVE_STATUSES = ("running", "waiting")
+
 
 @dataclass(frozen=True)
 class Task:
@@ -23,3 +33,22 @@ class Task:
     created_at: datetime | None = None
     updated_at: datetime | None = None
     completed_at: datetime | None = None
+    owner: str = ""
+    lease_expires_at: datetime | None = None
+    heartbeat_at: datetime | None = None
+    waiting_expires_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class IdempotencyRecord:
+    """用途：写接口幂等行。"""
+
+    tenant_id: str
+    store_id: str
+    operator_id: str
+    endpoint: str
+    idem_key: str
+    request_hash: str
+    task_id: str
+    created_at: datetime
+    expires_at: datetime

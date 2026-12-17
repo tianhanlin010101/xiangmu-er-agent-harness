@@ -21,6 +21,9 @@ dependencies = [
     "jieba",
     "mcp>=2,<3",
     "httpx2",
+    "fastapi",
+    "uvicorn",
+    "prometheus-client",
 ]
 
 [project.optional-dependencies]

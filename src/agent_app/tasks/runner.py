@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
@@ -37,54 +38,124 @@ class TaskRunner:
         self.deps = deps
         self.task_store = deps.task_store
 
-    def start(self, ctx: RunContext, question: str, recall: bool = True) -> TaskOutcome:
+    def start(
+        self,
+        ctx: RunContext,
+        question: str,
+        recall: bool = True,
+        waiting_ttl_seconds: float | None = None,
+    ) -> TaskOutcome:
         task_id = uuid.uuid4().hex
         self.task_store.create(ctx, task_id, question)
+        return self.start_task(
+            ctx, task_id, question, recall=recall, waiting_ttl_seconds=waiting_ttl_seconds
+        )
+
+    def start_task(
+        self,
+        ctx: RunContext,
+        task_id: str,
+        question: str,
+        recall: bool = True,
+        waiting_ttl_seconds: float | None = None,
+    ) -> TaskOutcome:
+        """用途：任务已是 running 时执行图。输入：已有 task_id。输出：TaskOutcome。"""
         payload = {"messages": [HumanMessage(content=question)], "memory_recall": recall}
         try:
             result = self.graph.invoke(payload, self._config(ctx, task_id))
         except Exception as exc:
             self.task_store.mark_failed(ctx, task_id, str(exc))
             raise
-        return self._after_invoke(ctx, task_id, result)
+        return self._after_invoke(
+            ctx, task_id, result, waiting_ttl_seconds=waiting_ttl_seconds
+        )
 
-    def resume(self, ctx: RunContext, task_id: str, choice: str | None) -> TaskOutcome:
+    def resume(
+        self,
+        ctx: RunContext,
+        task_id: str,
+        choice: str | None,
+        waiting_ttl_seconds: float | None = None,
+    ) -> TaskOutcome:
         task = self.task_store.get(ctx, task_id)
         if task is None or task.status != "waiting":
             raise RuntimeError("任务不存在或不在等待状态")
         if not self.task_store.claim_waiting(ctx, task_id):
             raise RuntimeError("任务已被恢复或取消")
+        return self.resume_task(
+            ctx, task_id, choice, waiting_ttl_seconds=waiting_ttl_seconds
+        )
+
+    def resume_task(
+        self,
+        ctx: RunContext,
+        task_id: str,
+        choice: str | None,
+        waiting_ttl_seconds: float | None = None,
+    ) -> TaskOutcome:
+        """用途：任务已被 claim 为 running 时继续执行。输入：task_id 与选择。输出：TaskOutcome。"""
         try:
             result = self.graph.invoke(Command(resume=choice), self._config(ctx, task_id))
         except Exception as exc:
             self.task_store.mark_failed(ctx, task_id, str(exc))
             raise
-        return self._after_invoke(ctx, task_id, result)
+        return self._after_invoke(
+            ctx, task_id, result, waiting_ttl_seconds=waiting_ttl_seconds
+        )
+
+    def cancel_atomic(self, ctx: RunContext, task_id: str) -> bool:
+        """用途：以 store 条件更新为唯一依据取消 waiting。成功才删 checkpoint。"""
+        ok = self.task_store.mark_cancelled(ctx, task_id)
+        if ok:
+            self._delete_thread(task_id)
+        return ok
 
     def cancel(self, ctx: RunContext, task_id: str) -> None:
+        if self.cancel_atomic(ctx, task_id):
+            return
         task = self.task_store.get(ctx, task_id)
         if task is None:
             raise RuntimeError("任务不存在")
-        if task.status != "waiting":
-            raise RuntimeError("只支持取消 waiting 任务")
-        self.task_store.mark_cancelled(ctx, task_id)
-        self._delete_thread(task_id)
+        raise RuntimeError("只支持取消 waiting 任务")
 
-    def _after_invoke(self, ctx: RunContext, task_id: str, result) -> TaskOutcome:
+    def _after_invoke(
+        self,
+        ctx: RunContext,
+        task_id: str,
+        result,
+        waiting_ttl_seconds: float | None = None,
+    ) -> TaskOutcome:
         if isinstance(result, dict) and result.get("__interrupt__"):
             payload = interrupt_payload(result["__interrupt__"])
-            self.task_store.mark_waiting(ctx, task_id, _jsonable(payload))
+            expires = None
+            if waiting_ttl_seconds and waiting_ttl_seconds > 0:
+                expires = datetime.now(timezone.utc) + timedelta(seconds=waiting_ttl_seconds)
+            ok = self.task_store.mark_waiting(
+                ctx, task_id, _jsonable(payload), waiting_expires_at=expires
+            )
+            status = "waiting"
+            if not ok:
+                current = self.task_store.get(ctx, task_id)
+                status = current.status if current is not None else "failed"
             return TaskOutcome(
                 task_id=task_id,
-                status="waiting",
+                status=status,
                 text="",
                 messages=list(result.get("messages") or []),
-                interrupt=result["__interrupt__"],
+                interrupt=result["__interrupt__"] if ok else None,
             )
         messages = list(result["messages"]) if isinstance(result, dict) else []
         return self._finalize(ctx, task_id, messages)
 
     def _finalize(self, ctx: RunContext, task_id: str, messages: list) -> TaskOutcome:
+        current = self.task_store.get(ctx, task_id)
+        if current is None or current.status != "running":
+            return TaskOutcome(
+                task_id=task_id,
+                status=current.status if current is not None else "failed",
+                text="",
+                messages=messages,
+            )
         text = extract_text(messages[-1]) if messages else ""
         turn = self.deps.memory.after_turn(ctx, messages)
         if (
@@ -93,7 +164,14 @@ class TaskRunner:
             and any(isinstance(item, HumanMessage) for item in messages)
         ):
             _LOG.warning("本轮短期记忆未持久化 task_id=%s", task_id)
-        self.task_store.mark_completed(ctx, task_id, text)
+        if not self.task_store.mark_completed(ctx, task_id, text):
+            lost = self.task_store.get(ctx, task_id)
+            return TaskOutcome(
+                task_id=task_id,
+                status=lost.status if lost is not None else "failed",
+                text=text,
+                messages=messages,
+            )
         self._delete_thread(task_id)
         return TaskOutcome(task_id=task_id, status="completed", text=text, messages=messages)
 
