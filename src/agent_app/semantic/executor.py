@@ -51,6 +51,7 @@ class PgRunner:
             timeout=3,
             reconnect_timeout=3,
             kwargs={"connect_timeout": 3, "row_factory": dict_row},
+            check=ConnectionPool.check_connection,
             open=True,
         )
 

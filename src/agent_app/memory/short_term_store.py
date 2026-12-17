@@ -89,6 +89,7 @@ class PgShortTermStore:
             timeout=CONNECT_TIMEOUT,
             reconnect_timeout=CONNECT_TIMEOUT,
             kwargs={"connect_timeout": CONNECT_TIMEOUT, "row_factory": dict_row},
+            check=ConnectionPool.check_connection,
             open=True,
         )
         self._ensure_schema()

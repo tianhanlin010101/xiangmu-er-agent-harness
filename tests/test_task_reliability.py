@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from datetime import datetime, timedelta, timezone
 
@@ -176,7 +177,7 @@ def test_idempotency_atomic_replay_conflict_and_ttl() -> None:
     assert created is not None and created.task_id == "tid-4"
 
 
-def test_idempotency_replay_skips_busy_and_concurrency() -> None:
+def test_idempotency_replay_skips_busy_and_concurrency(caplog) -> None:
     store = FakeTaskStore()
     runner = ScriptedRunner(store)
     runner.start_hold.clear()
@@ -186,8 +187,12 @@ def test_idempotency_replay_skips_busy_and_concurrency() -> None:
     try:
         first = svc.submit_chat(P, "r1", "hello", "s-busy", "same")
         assert runner.start_seen.wait(timeout=2)
-        replay = svc.submit_chat(P, "r2", "hello", "s-busy", "same")
+        with caplog.at_level(logging.INFO, logger="agent_app.api"):
+            replay = svc.submit_chat(P, "r2", "hello", "s-busy", "same")
         assert replay.task_id == first.task_id
+        assert "event=task_replay" in caplog.text
+        assert "request_id=r2" in caplog.text
+        assert "request_id=-" not in caplog.text
         with pytest.raises(AppError) as caught:
             svc.submit_chat(P, "r3", "other", "s-other", "other-key")
         assert caught.value.status_code == 429

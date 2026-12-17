@@ -110,6 +110,29 @@ def test_postgres_saver_setup_creates_schema() -> None:
 
 
 @pytest.mark.integration
+def test_checkpointer_recovers_after_backend_killed() -> None:
+    import psycopg
+
+    settings, _store, runtime = _open_pg()
+    admin = None
+    try:
+        pool = runtime.saver.conn
+        with pool.connection() as conn:
+            pid = conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+        admin = psycopg.connect(settings.postgres_dsn, autocommit=True)
+        admin.execute("SELECT pg_terminate_backend(%s)", (pid,))
+        thread = uuid.uuid4().hex
+        missing = runtime.saver.get_tuple({"configurable": {"thread_id": thread}})
+        assert missing is None
+        again = runtime.saver.get_tuple({"configurable": {"thread_id": thread}})
+        assert again is None
+    finally:
+        if admin is not None:
+            admin.close()
+        runtime.close()
+
+
+@pytest.mark.integration
 def test_start_waiting_survives_new_graph(monkeypatch) -> None:
     _pin_period(monkeypatch)
     settings, store, first = _open_pg()

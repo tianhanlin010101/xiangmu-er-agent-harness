@@ -43,5 +43,7 @@ agent_app = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not integration'"
-markers = ["integration: 需要本地 PostgreSQL；测试会自己灌金样例"]
+markers = [
+    "integration: 需要本地 PostgreSQL；测试会自己灌金样例",
+    "e2e: 需要真实 API 进程、Postgres 和本地假 LLM",
+]

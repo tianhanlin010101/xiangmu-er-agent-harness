@@ -142,7 +142,7 @@ class ExecutionService:
         with self._idem_locks.hold(gate):
             now = self._clock()
             digest = request_hash({"question": question, "session_id": session_id})
-            replay = self._replay(principal, "chat", idem_key, digest, now)
+            replay = self._replay(principal, "chat", idem_key, digest, now, request_id)
             if replay is not None:
                 return replay
             session = session_id or uuid.uuid4().hex
@@ -181,6 +181,7 @@ class ExecutionService:
                     self._idem_metric("replay")
                     if task is None:
                         raise AppError("not_found", "资源不存在", status_code=404)
+                    self._log_replay(task, request_id)
                     return task
                 if task is None:
                     raise AppError("internal_error", "服务器内部错误", status_code=500)
@@ -217,7 +218,7 @@ class ExecutionService:
         with self._idem_locks.hold(gate):
             now = self._clock()
             digest = request_hash({"task_id": task_id, "choice": choice})
-            replay = self._replay(principal, "resume", idem_key, digest, now)
+            replay = self._replay(principal, "resume", idem_key, digest, now, request_id)
             if replay is not None:
                 return replay
             found = self._store.get_by_task_id(task_id, principal.tenant_id, principal.store_id)
@@ -268,6 +269,7 @@ class ExecutionService:
                     self._idem_metric("replay")
                     if updated is None:
                         raise AppError("not_found", "资源不存在", status_code=404)
+                    self._log_replay(updated, request_id)
                     return updated
                 if updated is None:
                     raise AppError("internal_error", "服务器内部错误", status_code=500)
@@ -373,7 +375,13 @@ class ExecutionService:
         self._pool.shutdown(wait=False, cancel_futures=False)
 
     def _replay(
-        self, principal: Principal, endpoint: str, idem_key: str, digest: str, now: datetime
+        self,
+        principal: Principal,
+        endpoint: str,
+        idem_key: str,
+        digest: str,
+        now: datetime,
+        request_id: str,
     ) -> Task | None:
         rec = self._store.get_idempotency(
             principal.tenant_id,
@@ -392,12 +400,16 @@ class ExecutionService:
         if task is None:
             raise AppError("not_found", "资源不存在", status_code=404)
         self._idem_metric("replay")
+        self._log_replay(task, request_id)
+        return task
+
+    def _log_replay(self, task: Task, request_id: str) -> None:
         logger.info(
-            "event=task_replay task_id=%s request_id=- status=%s",
+            "event=task_replay task_id=%s request_id=%s status=%s",
             task.task_id,
+            request_id,
             task.status,
         )
-        return task
 
     def _ensure_open(self) -> None:
         if self._closed:

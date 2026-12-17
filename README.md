@@ -32,7 +32,7 @@ Windows 上如果 `docker` 不在 PATH，用 `wsl docker compose up -d`。本机
 聊天走任务式接口：提交立即 `202`，客户端轮询查询。执行在 **API 进程内的有界线程池**，不要加 `--workers`（会话锁是进程内的，多进程不会共享）。启动会走和 CLI 相同的 `build_deps`（需要合法 `.env`）：
 
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn agent_app.api.main:app --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe -m uvicorn agent_app.api.main:app --host 127.0.0.1 --port 8000 --log-config deploy/uvicorn-logging.json
 ```
 
 `APP_ENV=prod` 时必须 `TASK_STORE=postgres`、`CHECKPOINTER=postgres` 且配置非空 `API_KEY`，否则进程启动失败。`dev` / `test` 允许内存任务表。
@@ -123,8 +123,23 @@ START → memory_gate → semantic_gate
 
 # 单测；有 PG 时集成测试会自己建表并灌金样例
 .\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe -m pytest -m integration
+.\.venv\Scripts\python.exe -m pytest -m integration -q
 ```
+
+## 真实进程故障演练
+
+需要**专用测试库**（例如 `agent_e2e`），不要指向生产库或日常开发库。测试会写入任务、checkpoint、记忆，并覆盖 `demo/store-1` 的语义样例；B4 会 `pg_terminate_backend` 杀掉测试库里 API 的连接，必须串行跑。只替换 LLM 为本地假服务，启动真实 uvicorn + 真实 Postgres，`APP_ENV=prod`。不要加 `--workers`。
+
+用现有 Compose 的 Postgres 建库（密码来自 `.env`，不要写进命令历史之外的文件）：
+
+```powershell
+wsl docker exec -e PGPASSWORD=$env:POSTGRES_PASSWORD agent-memory-pg `
+  psql -U agent -d postgres -c "CREATE DATABASE agent_e2e;"
+$env:E2E_POSTGRES_DSN = "postgresql://agent:<password>@127.0.0.1:5432/agent_e2e"
+.\.venv\Scripts\python.exe -m pytest -m e2e -q
+```
+
+失败时看对应测试临时目录里的 `api.log`（pytest 的 `tmp_path`）；启动 API 必须带 `--log-config deploy/uvicorn-logging.json`，否则 `task_submit` 等 INFO 可能不可见。
 
 ## 技能
 
