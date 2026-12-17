@@ -111,8 +111,14 @@ def test_cancel_waiting_and_reject_running() -> None:
     assert task is not None
     assert task.status == "cancelled"
     deps.task_store.create(CTX, "running-1", "还在跑")
+    deleted: list[str] = []
+    runner._delete_thread = deleted.append  # type: ignore[method-assign]
+    assert runner.cancel_atomic(CTX, "running-1") is False
+    assert deleted == []
     with pytest.raises(RuntimeError, match="只支持取消"):
         runner.cancel(CTX, "running-1")
+    with pytest.raises(RuntimeError, match="任务不存在"):
+        runner.cancel(CTX, "missing-task")
 
 
 def test_waiting_does_not_write_memory() -> None:

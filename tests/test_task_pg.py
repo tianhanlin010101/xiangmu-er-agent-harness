@@ -1,6 +1,6 @@
 import uuid
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from langchain_core.messages import AIMessage, SystemMessage
@@ -110,6 +110,29 @@ def test_postgres_saver_setup_creates_schema() -> None:
 
 
 @pytest.mark.integration
+def test_checkpointer_recovers_after_backend_killed() -> None:
+    import psycopg
+
+    settings, _store, runtime = _open_pg()
+    admin = None
+    try:
+        pool = runtime.saver.conn
+        with pool.connection() as conn:
+            pid = conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+        admin = psycopg.connect(settings.postgres_dsn, autocommit=True)
+        admin.execute("SELECT pg_terminate_backend(%s)", (pid,))
+        thread = uuid.uuid4().hex
+        missing = runtime.saver.get_tuple({"configurable": {"thread_id": thread}})
+        assert missing is None
+        again = runtime.saver.get_tuple({"configurable": {"thread_id": thread}})
+        assert again is None
+    finally:
+        if admin is not None:
+            admin.close()
+        runtime.close()
+
+
+@pytest.mark.integration
 def test_start_waiting_survives_new_graph(monkeypatch) -> None:
     _pin_period(monkeypatch)
     settings, store, first = _open_pg()
@@ -196,5 +219,115 @@ def test_pg_reconcile_scope() -> None:
         assert store.get(b, task_b).status == "running"
         assert store.get(other_tenant, task_c).status == "running"
         assert store.get(a, f"wait-{suffix}").status == "waiting"
+    finally:
+        runtime.close()
+
+
+@pytest.mark.integration
+def test_pg_reliability_expired_lease_and_waiting() -> None:
+    _settings, store, runtime = _open_pg()
+    ctx = _ctx()
+    now = datetime.now(timezone.utc)
+    leased = f"lease-{uuid.uuid4().hex}"
+    waiting_id = f"wait-{uuid.uuid4().hex}"
+    cli_id = f"cli-{uuid.uuid4().hex}"
+    idem_key = f"k-{uuid.uuid4().hex}"
+    task_id = f"idemp-{uuid.uuid4().hex}"
+    try:
+        store.create(
+            ctx,
+            leased,
+            "api",
+            owner="owner-1",
+            lease_expires_at=now - timedelta(seconds=1),
+        )
+        store.create(ctx, cli_id, "cli")
+        store.create(
+            ctx,
+            waiting_id,
+            "wait",
+            owner="owner-1",
+            lease_expires_at=now + timedelta(seconds=30),
+        )
+        assert store.mark_waiting(
+            ctx,
+            waiting_id,
+            {"options": []},
+            waiting_expires_at=now - timedelta(seconds=1),
+        )
+        assert store.reap_expired_leases(now) >= 1
+        failed = store.get(ctx, leased)
+        assert failed is not None and failed.status == "failed"
+        assert failed.owner == ""
+        assert store.get(ctx, cli_id).status == "running"
+        assert store.expire_waiting(now) >= 1
+        expired = store.get(ctx, waiting_id)
+        assert expired is not None and expired.status == "expired"
+        kind, task = store.accept_chat(
+            ctx,
+            operator_id="api",
+            idem_key=idem_key,
+            request_hash="abc",
+            question="q",
+            task_id=task_id,
+            owner="owner-1",
+            lease_expires_at=now + timedelta(seconds=30),
+            idem_expires_at=now + timedelta(hours=1),
+            now=now,
+        )
+        assert kind == "created" and task is not None
+        again, same = store.accept_chat(
+            ctx,
+            operator_id="api",
+            idem_key=idem_key,
+            request_hash="abc",
+            question="q",
+            task_id=f"other-{uuid.uuid4().hex}",
+            owner="owner-1",
+            lease_expires_at=now + timedelta(seconds=30),
+            idem_expires_at=now + timedelta(hours=1),
+            now=now,
+        )
+        assert again == "replay"
+        assert same is not None and same.task_id == task_id
+        conflict, _ = store.accept_chat(
+            ctx,
+            operator_id="api",
+            idem_key=idem_key,
+            request_hash="other-hash",
+            question="other",
+            task_id=f"conflict-{uuid.uuid4().hex}",
+            owner="owner-1",
+            lease_expires_at=now + timedelta(seconds=30),
+            idem_expires_at=now + timedelta(hours=1),
+            now=now,
+        )
+        assert conflict == "conflict"
+        assert store.ping() is True
+    finally:
+        runtime.close()
+
+
+@pytest.mark.integration
+def test_pg_count_by_status_isolates_tenant() -> None:
+    _settings, store, runtime = _open_pg()
+    suffix = uuid.uuid4().hex
+    a = RunContext(f"count-a-{suffix}", "store-1", f"s-{suffix}", "r")
+    b = RunContext(f"count-b-{suffix}", "store-1", f"s-{suffix}", "r")
+    try:
+        store.create(a, f"run-{suffix}", "q")
+        store.create(a, f"wait-{suffix}", "q")
+        assert store.mark_waiting(a, f"wait-{suffix}", {"x": 1})
+        store.create(b, f"other-{suffix}", "q")
+        counts = store.count_by_status(a.tenant_id, a.store_id)
+        assert counts["running"] == 1
+        assert counts["waiting"] == 1
+        assert counts["completed"] == 0
+        assert counts["cancelled"] == 0
+        assert counts["failed"] == 0
+        assert counts["expired"] == 0
+        other = store.count_by_status(b.tenant_id, b.store_id)
+        assert other["running"] == 1
+        assert other["waiting"] == 0
     finally:
         runtime.close()

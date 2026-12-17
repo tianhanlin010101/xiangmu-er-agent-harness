@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-app"
-version = "0.1.0"
+version = "0.2.0"
 description = "最小可执行中文 ReAct 智能体"
 requires-python = ">=3.11"
 dependencies = [
@@ -21,10 +21,18 @@ dependencies = [
     "jieba",
     "mcp>=2,<3",
     "httpx2",
+    "fastapi",
+    "uvicorn",
+    "prometheus-client",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.13.2",
+    "mypy==1.17.1",
+    "types-PyYAML==6.0.12.20250915",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -40,5 +48,22 @@ agent_app = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not integration'"
-markers = ["integration: 需要本地 PostgreSQL；测试会自己灌金样例"]
+markers = [
+    "integration: 需要本地 PostgreSQL；测试会自己灌金样例",
+    "e2e: 需要真实 API 进程、Postgres 和本地假 LLM",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = ["E402"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+mypy_path = "src"

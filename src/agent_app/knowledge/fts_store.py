@@ -8,11 +8,11 @@ from uuid import UUID
 
 from agent_app.config import Settings
 from agent_app.knowledge.tokenizer import (
+    build_tsquery,
     configure_tokenizer,
     tokenize_for_index,
     tokenize_for_query,
     tokenizer_version,
-    build_tsquery,
 )
 
 

@@ -116,6 +116,7 @@ class PgLongTermStore:
             timeout=CONNECT_TIMEOUT,
             reconnect_timeout=CONNECT_TIMEOUT,
             kwargs={"connect_timeout": CONNECT_TIMEOUT, "row_factory": dict_row},
+            check=ConnectionPool.check_connection,
             open=True,
         )
         self._ensure_schema()
@@ -248,7 +249,8 @@ class PgLongTermStore:
                 old = current.get(item.mem_key)
                 if old is not None:
                     old_at = old["updated_at"]
-                    if old_at is not None and _aware(old_at) > stamp:
+                    aware_old = _aware(old_at)
+                    if aware_old is not None and aware_old > stamp:
                         continue
                     conn.execute(
                         """

@@ -15,9 +15,62 @@ python -m venv .venv
 Copy-Item .env.example .env
 ```
 
+开发依赖（lint / 类型检查 / 固定 pytest 版本）用 `requirements-dev.txt`：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pip install -e . --no-deps
+```
+
 打开 `.env`，填入 DeepSeek 控制台申请的 `LLM_API_KEY`。`LLM_BASE_URL` 不要以 `/` 结尾。
 
 `pip install -e .` 让 `python -m agent_app` 能导入 `src/agent_app`。
+
+记忆和知识库需要 Postgres；向量检索还需要 Weaviate。一条命令拉齐（映射 `5432`、`8080`、`50051`，和 `.env.example` 默认地址一致）：
+
+```powershell
+docker compose up -d
+```
+
+Windows 上如果 `docker` 不在 PATH，用 `wsl docker compose up -d`。本机已有同名容器 `agent-memory-pg` / `weaviate` 时先停掉再起。停服务：`docker compose down`（加 `-v` 会清数据卷）。
+
+## HTTP
+
+聊天走任务式接口：提交立即 `202`，客户端轮询查询。执行在 **API 进程内的有界线程池**，不要加 `--workers`（会话锁是进程内的，多进程不会共享）。启动会走和 CLI 相同的 `build_deps`（需要合法 `.env`）：
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn agent_app.api.main:app --host 127.0.0.1 --port 8000 --log-config deploy/uvicorn-logging.json
+```
+
+`APP_ENV=prod` 时必须 `TASK_STORE=postgres`、`CHECKPOINTER=postgres` 且配置非空 `API_KEY`，否则进程启动失败。`dev` / `test` 允许内存任务表。
+
+业务接口请求头带 `X-API-Key`（值来自 `.env` 的 `API_KEY`）。`POST /v1/chat` 和 `POST /v1/resume` **必须**带 `Idempotency-Key`（1–128 位字母、数字、`.`、`_`、`-`）。同一调用方、同一接口、同一 key：内容相同则重放同一任务（仍 202），内容不同则 409 `idempotency_conflict`。并发同 key 的重放依赖单进程内锁；多 worker 不在范围内。`API_KEY` 为空时 `/healthz`、`/readyz` 仍可用，其它接口返回 401。租户 / 店铺 / 操作人只来自配置，不要放进请求体。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/healthz` | 探活，不鉴权，不查外部依赖 |
+| GET | `/readyz` | 任务存储 `ping`；失败 503 |
+| GET | `/metrics` | Prometheus 文本；需要 API Key |
+| POST | `/v1/chat` | 提问；可选 `session_id`；`202` + 任务快照 |
+| GET | `/v1/tasks` | 按 `session_id` 列表，可选 `status` / `limit` / `cursor` |
+| GET | `/v1/tasks/{task_id}` | 查询状态；完成带 `answer`，等待带 `interrupt` 与 `waiting_expires_at` |
+| POST | `/v1/tasks/{task_id}/resume` | 提交口径选择 |
+| POST | `/v1/tasks/{task_id}/cancel` | 取消 `waiting` 任务（`running` 不能取消） |
+
+状态：`running` / `waiting` / `completed` / `cancelled` / `failed` / `expired`。同一 `session_id` 同时只允许一个 `running` 或 `waiting`；`expired` 不再阻塞。全局并发满返回 429。失败任务的 `error` 固定为「任务执行失败」。
+
+API 任务有进程 `owner` 和租约：心跳续租；进程崩溃后租约到期，清理器把 `running` 标为 `failed`（**不自动重跑**）。API 任务进入 `waiting` 时写入 `waiting_expires_at`，过期变为 `expired`。CLI 任务不带租约，清理器不处理；CLI 对账也跳过带租约的 API 任务。同一 session 不要同时跑 API 和 CLI。
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/healthz
+$headers = @{ "X-API-Key" = "你的 API_KEY"; "Idempotency-Key" = "chat-1" }
+$body = @{ question = "12*(3+4) 等于多少"; session_id = "s-1" } | ConvertTo-Json
+$task = Invoke-RestMethod -Method Post http://127.0.0.1:8000/v1/chat -Headers $headers -ContentType "application/json" -Body $body
+Invoke-RestMethod http://127.0.0.1:8000/v1/tasks/$($task.task_id) -Headers @{ "X-API-Key" = "你的 API_KEY" }
+Invoke-RestMethod "http://127.0.0.1:8000/v1/tasks?session_id=s-1" -Headers @{ "X-API-Key" = "你的 API_KEY" }
+```
+
+命令行 `python -m agent_app` 行为不变。
 
 ## 运行
 
@@ -54,7 +107,7 @@ START → memory_gate → semantic_gate
                          └─ general   → agent ⇄ tools → END
 ```
 
-多口径时图会停在 `wait_choice`，交互里直接回复名称、`metric_id`、序号或「第一个」。`--no-interrupt` 或 `INTERRUPT_ENABLED=false` 时仍是列出候选后结束。默认检查点是进程内 `InMemorySaver`，任务表在内存；`CHECKPOINTER=postgres` 且 `TASK_STORE=postgres` 时，`task_id` 当 `thread_id`，关机后可用 `--session` + `--list-tasks` / `--resume` / `--cancel` 接着选。记忆仍按 `session_id`，完成才写入。启动时 `reconcile_running` 只把当前 `--session` 里残留的 running 标 failed（waiting 不动）；同一会话不要开两个进程。
+多口径时图会停在 `wait_choice`，交互里直接回复名称、`metric_id`、序号或「第一个」。`--no-interrupt` 或 `INTERRUPT_ENABLED=false` 时仍是列出候选后结束。默认检查点是进程内 `InMemorySaver`，任务表在内存；`CHECKPOINTER=postgres` 且 `TASK_STORE=postgres` 时，`task_id` 当 `thread_id`，关机后可用 `--session` + `--list-tasks` / `--resume` / `--cancel` 接着选。记忆仍按 `session_id`，完成才写入。启动时 `reconcile_running` 只把当前 `--session` 里**没有租约**的 CLI running 标 failed（waiting 与 API 租约任务不动）；同一会话不要同时开 CLI 和 API，也不要开两个 CLI 进程。
 
 - **短期**：全部轮次写入 `memory_turn`；内存只保留最近 10 轮。召回先读内存，进程冷启动按 `--session` 从 PG 恢复窗口。不传 `--session` 只保证当前进程。
 - **长期**：按租户/店铺共享。`memory_batch` 只追加每 10 轮的归纳；`memory_entry` 保存当前态，同 key 以时间最新覆盖。换会话仍能召回店铺规矩。满 10 轮写入后若进程中断，下次加载同一会话会补跑归纳。
@@ -77,8 +130,57 @@ START → memory_gate → semantic_gate
 
 # 单测；有 PG 时集成测试会自己建表并灌金样例
 .\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe -m pytest -m integration
+.\.venv\Scripts\python.exe -m pytest -m integration -q
 ```
+
+## 真实进程故障演练
+
+需要**专用测试库**（例如 `agent_e2e`），不要指向生产库或日常开发库。测试会写入任务、checkpoint、记忆，并覆盖 `demo/store-1` 的语义样例；B4 会 `pg_terminate_backend` 杀掉测试库里 API 的连接，必须串行跑。只替换 LLM 为本地假服务，启动真实 uvicorn + 真实 Postgres，`APP_ENV=prod`。不要加 `--workers`。
+
+用现有 Compose 的 Postgres 建库（密码来自 `.env`，不要写进命令历史之外的文件）：
+
+```powershell
+wsl docker exec -e PGPASSWORD=$env:POSTGRES_PASSWORD agent-memory-pg `
+  psql -U agent -d postgres -c "CREATE DATABASE agent_e2e;"
+$env:E2E_POSTGRES_DSN = "postgresql://agent:<password>@127.0.0.1:5432/agent_e2e"
+.\.venv\Scripts\python.exe -m pytest -m e2e -q
+```
+
+失败时看对应测试临时目录里的 `api.log`（pytest 的 `tmp_path`）；启动 API 必须带 `--log-config deploy/uvicorn-logging.json`，否则 `task_submit` 等 INFO 可能不可见。
+
+## CI 与离线评测
+
+GitHub Actions 在 PR / `main` / `v*` tag 上跑四类门禁：`quality`（ruff、mypy、单元测试）、`integration`（真实 Postgres）、`e2e`（真实 API 进程 + 假 LLM）、`evals`（语义路由、FTS 检索基线、工具选择 cassette 回放）。CI **不**调用真实 LLM、embedding、Weaviate 或外部 MCP。
+
+本地复现：
+
+```powershell
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m mypy src/agent_app
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m pytest -m integration -q
+
+# 离线评测用专用库，不要指向生产库
+$env:POSTGRES_DSN = "postgresql://agent:<password>@127.0.0.1:5432/agent_eval"
+$env:EMBEDDING_ENABLED = "false"
+.\.venv\Scripts\python.exe scripts\seed_semantic_demo.py
+$kb = (.\.venv\Scripts\python.exe scripts\seed_eval_kb.py).Trim()
+$env:KB_IDS = $kb
+.\.venv\Scripts\python.exe scripts\eval_semantic_routing.py
+.\.venv\Scripts\python.exe scripts\eval_retrieval.py --mode fts --kb-id $kb --baseline evals\retrieval_baseline.json
+.\.venv\Scripts\python.exe scripts\eval_tool_selection.py --model-mode replay --cases evals\tool_selection_ci.json --cassette evals\cassettes\tool_selection.json
+```
+
+改了系统提示、工具定义或技能正文后，需要在本地用真实模型重录工具选择 cassette（不要在 CI 里录）：
+
+```powershell
+# 先准备 semantic / KB fixture，并设置 KB_IDS；使用真实 LLM_API_KEY
+.\.venv\Scripts\python.exe scripts\eval_tool_selection.py --record `
+  --cases evals\tool_selection_ci.json `
+  --cassette evals\cassettes\tool_selection.json
+```
+
+cassette 只保存模型文本和 tool_calls，不含密钥。MCP 两个用例不在 PR CI 中。
 
 ## 技能
 

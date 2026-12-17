@@ -8,7 +8,7 @@ from agent_app.config import Settings
 from agent_app.container import build_deps
 from agent_app.deps import RunContext
 from agent_app.graph.semantic import metric_query
-from agent_app.semantic.executor import FakeRunner, ROW_LIMIT
+from agent_app.semantic.executor import ROW_LIMIT, FakeRunner
 from agent_app.semantic.layer import SemanticLayer, build_semantic_layer
 from agent_app.semantic.models import Metric, Provenance
 from agent_app.semantic.registry import MetricRegistry

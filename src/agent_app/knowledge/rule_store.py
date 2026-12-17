@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from psycopg.types.json import Jsonb
 
 from agent_app.knowledge.exceptions import RuleInvalid, RuleNotFound
-from agent_app.knowledge.models import ChunkRule, DEFAULT_HEADING_LEVELS, DEFAULT_SEPARATORS
+from agent_app.knowledge.models import DEFAULT_HEADING_LEVELS, DEFAULT_SEPARATORS, ChunkRule
 from agent_app.knowledge.validation import validate_rule
 
 

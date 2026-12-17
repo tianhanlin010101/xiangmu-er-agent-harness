@@ -139,22 +139,19 @@ def split_sections(lines: list[str], *, heading_levels: list[int]) -> list[Secti
         if not matched:
             continue
         hashes, title = matched.group(1), matched.group(2).strip()
-        level = len(hashes)
-        events.append((index, title, "heading", level))
+        events.append((index, title, "heading", len(hashes)))
     if in_code:
         raise ParseError("代码块没有闭合。请补上结束的 ```。")
 
     # H1 is document title: drop the heading line, do not start a section.
-    h1_lines = {index for index, _title, _kind, level in events if level == 1}
+    h1_lines = {index for index, _title, _kind, heading_level in events if heading_level == 1}
 
     split_at: list[tuple[int, str, int]] = []
-    for index, title, _kind, level in events:
-        if level is None:
+    for index, title, _kind, heading_level in events:
+        if heading_level is None or heading_level == 1:
             continue
-        if level == 1:
-            continue
-        if level in levels:
-            split_at.append((index, title, level))
+        if heading_level in levels:
+            split_at.append((index, title, heading_level))
 
     current_path: dict[int, str] = {}
     sections: list[Section] = []
@@ -178,8 +175,8 @@ def split_sections(lines: list[str], *, heading_levels: list[int]) -> list[Secti
         if lines:
             bounds.append((1, len(lines), "", None, True))
 
-    for start, end, title, level, preamble in bounds:
-        heading_path = path_for(level, title) if level is not None else []
+    for start, end, title, heading_level, preamble in bounds:
+        heading_path = path_for(heading_level, title) if heading_level is not None else []
         raw = _slice_lines(lines, start, end, skip_heading=not preamble, skip_h1=h1_lines)
         if not raw.strip() and not preamble:
             continue
@@ -189,8 +186,8 @@ def split_sections(lines: list[str], *, heading_levels: list[int]) -> list[Secti
         sections.append(
             Section(
                 heading=title,
-                heading_path=heading_path,
-                level=level,
+                    heading_path=heading_path,
+                    level=heading_level,
                 start_line=start,
                 end_line=end,
                 blocks=blocks,

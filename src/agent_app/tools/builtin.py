@@ -7,6 +7,7 @@
 
 import ast
 import operator
+from collections.abc import Callable
 from datetime import datetime
 
 from langchain_core.tools import BaseTool, tool
@@ -29,7 +30,7 @@ def _pow(base, exponent):
     return operator.pow(base, exponent)
 
 
-_BINOPS = {
+_BINOPS: dict[type, Callable[..., object]] = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
     ast.Mult: operator.mul,
@@ -39,7 +40,7 @@ _BINOPS = {
     ast.FloorDiv: operator.floordiv,
 }
 
-_UNARY = {
+_UNARY: dict[type, Callable[..., object]] = {
     ast.UAdd: operator.pos,
     ast.USub: operator.neg,
 }

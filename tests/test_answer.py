@@ -4,7 +4,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from agent_app.answer import CARD_LIMIT, append_metric_card, query_metric_payloads
 from agent_app.config import Settings
-from agent_app.semantic.executor import FakeRunner, ROW_LIMIT
+from agent_app.semantic.executor import ROW_LIMIT, FakeRunner
 from agent_app.semantic.layer import build_semantic_layer
 
 ANSWER = "上月签收收入 7,800 元。"

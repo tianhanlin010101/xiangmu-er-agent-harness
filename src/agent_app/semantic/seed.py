@@ -95,7 +95,7 @@ def random_rows() -> list[dict]:
         signed = shipped + timedelta(days=1) if status in {"signed", "confirmed"} and shipped else None
         confirmed = signed + timedelta(days=2) if status == "confirmed" and signed else None
         amount = rng.randint(100, 5000)
-        refund = 0
+        refund = 0.0
         if status in {"signed", "confirmed"} and rng.random() < 0.2:
             refund = round(amount * rng.uniform(0.1, 0.5), 2)
         shipping = rng.randint(0, 30)

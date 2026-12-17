@@ -89,6 +89,20 @@ class Settings(BaseSettings):
     skills_dir: str = "skills"
     mcp_config: str = ""  # JSON 配置路径；空 = 不启用 MCP
 
+    api_key: SecretStr | None = None
+    api_tenant_id: str = "demo"
+    api_store_id: str = "store-1"
+    api_operator_id: str = "api"
+    api_max_concurrency: int = 2
+    api_shutdown_timeout: float = 10.0
+
+    app_env: Literal["dev", "test", "prod"] = "dev"
+    task_lease_seconds: float = 30
+    task_heartbeat_seconds: float = 10
+    task_reaper_interval_seconds: float = 15
+    task_waiting_ttl_seconds: float = 900
+    task_idempotency_ttl_seconds: float = 86400
+
     @property
     def skills_root(self) -> Path | None:
         text = self.skills_dir.strip()
@@ -174,13 +188,51 @@ class Settings(BaseSettings):
             raise ValueError("RRF_FTS_WEIGHT 与 RRF_VECTOR_WEIGHT 不能同时为 0。")
         if not 0 <= self.kb_min_vector_score <= 1:
             raise ValueError("KB_MIN_VECTOR_SCORE 必须在 0–1。")
+        if self.api_max_concurrency < 1:
+            raise ValueError("api_max_concurrency 必须 >= 1")
+        if self.api_shutdown_timeout <= 0:
+            raise ValueError("api_shutdown_timeout 必须 > 0")
+        if self.task_lease_seconds <= 0:
+            raise ValueError("task_lease_seconds 必须 > 0")
+        if self.task_heartbeat_seconds <= 0:
+            raise ValueError("task_heartbeat_seconds 必须 > 0")
+        if self.task_reaper_interval_seconds <= 0:
+            raise ValueError("task_reaper_interval_seconds 必须 > 0")
+        if self.task_waiting_ttl_seconds <= 0:
+            raise ValueError("task_waiting_ttl_seconds 必须 > 0")
+        if self.task_idempotency_ttl_seconds <= 0:
+            raise ValueError("task_idempotency_ttl_seconds 必须 > 0")
+        if self.task_lease_seconds < self.task_heartbeat_seconds * 2:
+            raise ValueError("task_lease_seconds 必须 >= task_heartbeat_seconds * 2")
         return self
+
+
+def _api_key_text(settings: Settings) -> str:
+    raw = getattr(settings, "api_key", None)
+    if raw is None:
+        return ""
+    if hasattr(raw, "get_secret_value"):
+        return str(raw.get_secret_value() or "").strip()
+    return str(raw).strip()
+
+
+def require_api_runtime(settings) -> None:
+    """用途：API 启动档位校验。prod 必须 Postgres 任务表/检查点和非空 API Key。"""
+    if getattr(settings, "app_env", "dev") != "prod":
+        return
+    if getattr(settings, "task_store", "none") != "postgres":
+        raise RuntimeError("APP_ENV=prod 要求 TASK_STORE=postgres，不能使用内存任务表")
+    if getattr(settings, "checkpointer", "memory") != "postgres":
+        raise RuntimeError("APP_ENV=prod 要求 CHECKPOINTER=postgres，不能使用内存检查点")
+    if not _api_key_text(settings):
+        raise RuntimeError("APP_ENV=prod 要求配置非空 API_KEY")
 
 
 def load_settings() -> Settings:
     """用途：读 .env 得到 Settings。输入：ENV_FILE。输出：Settings 或 RuntimeError 说明。"""
     try:
-        return Settings(_env_file=ENV_FILE)
+        # llm_api_key 来自环境 / .env；mypy 把构造函数当成缺必填参数。
+        return Settings()  # type: ignore[call-arg]
     except ValidationError as exc:
         detail = str(exc)
         if "llm_api_key" in detail or "LLM_API_KEY" in detail or ".env.example" in detail:

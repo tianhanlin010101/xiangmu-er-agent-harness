@@ -12,7 +12,7 @@ from agent_app.knowledge.chunker import (
     split_sentences,
 )
 from agent_app.knowledge.exceptions import OversizeBlockError
-from agent_app.knowledge.models import ChunkRule, DEFAULT_SEPARATORS
+from agent_app.knowledge.models import DEFAULT_SEPARATORS, ChunkRule
 from agent_app.knowledge.parser import parse_markdown
 from agent_app.knowledge.rule_store import default_rule
 from agent_app.knowledge.validation import content_sha256

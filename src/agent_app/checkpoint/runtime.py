@@ -1,6 +1,6 @@
 """装配检查点后端并管连接生命周期。
 
-用途：给图 compile 一个 saver；postgres 时持有连接，进程退出时 close。
+用途：给图 compile 一个 saver；postgres 时持有连接池，进程退出时 close。
 输入：Settings.checkpointer / checkpoint_dsn / checkpoint_schema。
 输出：CheckpointerRuntime 或 None（checkpointer=none）。
 """
@@ -16,6 +16,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from agent_app.config import Settings
 
 _SCHEMA = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_CONNECT_TIMEOUT = 3
 
 
 @dataclass
@@ -41,9 +42,10 @@ def build_checkpointer(settings: Settings) -> CheckpointerRuntime | None:
 
         return CheckpointerRuntime(InMemorySaver())
 
-    from langgraph.checkpoint.postgres import PostgresSaver
     import psycopg
+    from langgraph.checkpoint.postgres import PostgresSaver
     from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
 
     dsn = settings.checkpoint_dsn.strip() or settings.postgres_dsn.strip()
     if not dsn:
@@ -53,19 +55,42 @@ def build_checkpointer(settings: Settings) -> CheckpointerRuntime | None:
     if not _SCHEMA.match(schema):
         raise ValueError(f"CHECKPOINT_SCHEMA 非法：{schema}")
 
-    conn = psycopg.connect(
+    probe = psycopg.connect(
         dsn,
         autocommit=True,
         prepare_threshold=0,
         row_factory=dict_row,
+        connect_timeout=_CONNECT_TIMEOUT,
     )
     try:
-        conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
+        probe.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
+    finally:
+        probe.close()
+
+    def configure(conn) -> None:
         conn.execute(f'SET search_path TO "{schema}", public')
-        saver = PostgresSaver(conn)
+
+    pool = ConnectionPool(
+        conninfo=dsn,
+        min_size=1,
+        max_size=4,
+        timeout=_CONNECT_TIMEOUT,
+        reconnect_timeout=_CONNECT_TIMEOUT,
+        kwargs={
+            "autocommit": True,
+            "prepare_threshold": 0,
+            "row_factory": dict_row,
+            "connect_timeout": _CONNECT_TIMEOUT,
+        },
+        configure=configure,
+        check=ConnectionPool.check_connection,
+        open=True,
+    )
+    try:
+        saver = PostgresSaver(pool)
         saver.setup()
     except Exception:
-        conn.close()
+        pool.close()
         raise
 
-    return CheckpointerRuntime(saver, conn.close)
+    return CheckpointerRuntime(saver, pool.close)

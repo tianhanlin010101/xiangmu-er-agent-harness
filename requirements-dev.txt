@@ -1,0 +1,5 @@
+-r requirements.txt
+pytest==9.2.0
+ruff==0.13.2
+mypy==1.17.1
+types-PyYAML==6.0.12.20250915

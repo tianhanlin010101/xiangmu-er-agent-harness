@@ -10,7 +10,6 @@ from agent_app.semantic.presentation import (
     truncated_text,
 )
 
-
 RESULT = {
     "metric_id": "revenue.signed",
     "name": "签收收入",

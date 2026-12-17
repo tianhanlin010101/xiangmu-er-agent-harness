@@ -10,8 +10,8 @@ from uuid import UUID
 
 from agent_app.config import Settings, load_settings
 from agent_app.knowledge.exceptions import DatabaseUnavailable, WeaviateUnavailable
-from agent_app.knowledge.ingestion import Ingestor
 from agent_app.knowledge.indexer import ChunkIndexer
+from agent_app.knowledge.ingestion import Ingestor
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +99,7 @@ class Database:
             timeout=CONNECT_TIMEOUT,
             reconnect_timeout=CONNECT_TIMEOUT,
             kwargs={"connect_timeout": CONNECT_TIMEOUT, "row_factory": dict_row},
+            check=ConnectionPool.check_connection,
             open=True,
         )
         self.ensure_schema()
