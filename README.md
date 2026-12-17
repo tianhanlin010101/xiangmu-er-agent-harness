@@ -182,6 +182,46 @@ $env:KB_IDS = $kb
 
 cassette 只保存模型文本和 tool_calls，不含密钥。MCP 两个用例不在 PR CI 中。
 
+## 生产部署与压测
+
+根目录 `docker-compose.yml` 只给本地开发用的 Postgres/Weaviate。生产栈在 `deploy/compose.prod.yml`：Caddy 对外 80/443，API / Postgres / Weaviate / Prometheus / Alertmanager 不进公网。密钥用 Docker secrets，不要写进 Compose 或镜像。
+
+**代码验收**和**环境就绪**分开：Compose/镜像/规则可以先合入；没有真实 `SITE_ADDRESS`、`ACME_EMAIL`、Alertmanager webhook 之前，不算生产可上线。占位 `api.example.com` / `your-webhook.example` 不能申请证书、不能送达告警，也不要提交真实值。
+
+本轮生产 Compose **只保证核心聊天链路**。默认 `EMBEDDING_ENABLED=false`、`MCP_CONFIG=`，不挂载 `DASHSCOPE_API_KEY` / `EMBEDDING_API_KEY`，缺少可选 secret 时默认配置仍应能启动。启用能力用 overlay，不要改 base 文件：
+
+```powershell
+# 只启用 MCP（需 deploy/secrets/dashscope_api_key；MCP_CONFIG=/app/mcp_servers.json）
+docker compose -f deploy/compose.prod.yml -f deploy/compose.mcp.yml --env-file deploy/.env up -d --build
+# 只启用 Embedding（需 deploy/secrets/embedding_api_key）
+docker compose -f deploy/compose.prod.yml -f deploy/compose.embedding.yml --env-file deploy/.env up -d --build
+# 同时启用：两个 -f overlay 都加上
+```
+
+构建默认走官方 PyPI。国内网络可加 `--build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple`，或在 `deploy/.env` 设 `PIP_INDEX_URL`。
+
+Docker 29 + WSL 上内嵌 DNS `127.0.0.11` 可能超时，因此 Compose 固定了 `172.30.20.0/24`（生产）和 `172.30.10.0/24`（压测），并用 `extra_hosts` 写入 `/etc/hosts`。网段冲突时改这两个网段和对应 IP。Linux 上 Docker DNS 正常则可删掉 `ipam` / `ipv4_address` / `extra_hosts`，改回服务名解析。单副本、IP 随 compose 文件写死；不要在这套静态 IP 上扩副本。
+
+```powershell
+# 先停开发栈，避免卷和端口混用
+# 准备 deploy/.env（从 deploy/.env.example 复制）和 deploy/secrets/*（权限 600）
+# 复制 deploy/alertmanager/alertmanager.yml.example 为 deploy/alertmanager/alertmanager.yml，并换成真实 webhook
+.\.venv\Scripts\python.exe scripts\check_deploy.py
+docker compose -f deploy/compose.prod.yml --env-file deploy/.env up -d --build
+```
+
+压测用独立项目 `deploy/compose.loadtest.yml`：真实 API 镜像 + 真实 Postgres + 假 LLM，直连 `127.0.0.1:8001`，不走 Caddy，不用生产密钥。`API_MAX_CONCURRENCY=4` 时客户端并发 4 仍可能看到少量 429：任务终态写入后槽位要等 worker 收尾才释放。429 不计任务失败；客户端应退避重试，不要为此改状态机。
+
+```powershell
+Copy-Item deploy\loadtest\.env.loadtest.example deploy\loadtest\.env.loadtest
+docker compose -f deploy/compose.loadtest.yml --env-file deploy/loadtest/.env.loadtest up -d --build
+$sha = (git rev-parse --short HEAD).Trim()
+$digest = docker image inspect --format "{{.Id}}" agent-harness-api:0.3.0
+# Windows 上 Docker 只在 WSL 里时，把上一行换成：wsl docker image inspect --format "{{.Id}}" agent-harness-api:0.3.0
+.\.venv\Scripts\python.exe scripts\loadtest_api.py --base-url http://127.0.0.1:8001 --api-key loadtest-api-key --requests 40 --concurrency 4 --git-sha $sha --image-tag agent-harness-api:0.3.0 --image-digest $digest --output docs\loadtest-0.3.0.md
+# 若要断言运行前 Histogram 为空，先重启 loadtest API，再加 --fresh-metrics
+```
+
 ## 技能
 
 `SKILLS_DIR` 的相对路径按项目根解析，与从哪个目录启动无关；空则不启用。每个子目录一份 `SKILL.md`，frontmatter 要有 `name` 和 `description`。启动时不读文件；第一次拼目录或调用 `skill` 时扫描，改文件需重启进程。目录不存在、为空、或没有 `*/SKILL.md` 时，不注册 `skill` 工具、提示词不加目录。

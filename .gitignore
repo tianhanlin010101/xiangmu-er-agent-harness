@@ -10,3 +10,8 @@ build/
 pip-*/
 pytest-of-*/
 .idea/
+deploy/.env
+deploy/secrets/
+deploy/alertmanager/alertmanager.yml
+deploy/loadtest/.env.loadtest
+reports/

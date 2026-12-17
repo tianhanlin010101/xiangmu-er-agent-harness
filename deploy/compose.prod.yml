@@ -1,0 +1,160 @@
+name: agent-prod
+
+# Docker 29 + WSL 内嵌 DNS 127.0.0.11 可能超时；固定 IP + extra_hosts 写入 /etc/hosts。
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.20.0/24
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: agent
+      POSTGRES_DB: agent_memory
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    volumes:
+      - prod_pgdata:/var/lib/postgresql/data
+    secrets:
+      - postgres_password
+    networks:
+      default:
+        ipv4_address: 172.30.20.10
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent -d agent_memory"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  weaviate:
+    image: semitechnologies/weaviate:1.28.5
+    restart: unless-stopped
+    environment:
+      QUERY_DEFAULTS_LIMIT: "25"
+      AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "true"
+      PERSISTENCE_DATA_PATH: "/var/lib/weaviate"
+      DEFAULT_VECTORIZER_MODULE: "none"
+      CLUSTER_HOSTNAME: "node1"
+      DISABLE_TELEMETRY: "true"
+    volumes:
+      - prod_weaviate:/var/lib/weaviate
+    networks:
+      default:
+        ipv4_address: 172.30.20.11
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/v1/.well-known/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  api:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    image: agent-harness-api:0.3.0
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      APP_ENV: prod
+      TASK_STORE: postgres
+      CHECKPOINTER: postgres
+      SKILLS_DIR: /app/skills
+      WEAVIATE_URL: ${WEAVIATE_URL:-http://weaviate:8080}
+      WEAVIATE_GRPC_PORT: ${WEAVIATE_GRPC_PORT:-50051}
+    secrets:
+      - api_key
+      - llm_api_key
+      - postgres_dsn
+    extra_hosts:
+      - "postgres:172.30.20.10"
+      - "weaviate:172.30.20.11"
+    networks:
+      default:
+        ipv4_address: 172.30.20.12
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    stop_grace_period: 25s
+
+  caddy:
+    image: caddy:2.10.2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS}
+      ACME_EMAIL: ${ACME_EMAIL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    extra_hosts:
+      - "api:172.30.20.12"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v3.13.7
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus_data:/prometheus
+    secrets:
+      - api_key
+    ports:
+      - "127.0.0.1:9090:9090"
+    extra_hosts:
+      - "api:172.30.20.12"
+      - "alertmanager:172.30.20.14"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    restart: unless-stopped
+    volumes:
+      # 部署时把 alertmanager.yml.example 复制为 alertmanager.yml 并填接收端
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    networks:
+      default:
+        ipv4_address: 172.30.20.14
+
+secrets:
+  api_key:
+    file: ./secrets/api_key
+  llm_api_key:
+    file: ./secrets/llm_api_key
+  postgres_dsn:
+    file: ./secrets/postgres_dsn
+  postgres_password:
+    file: ./secrets/postgres_password
+
+volumes:
+  prod_pgdata:
+  prod_weaviate:
+  caddy_data:
+  caddy_config:
+  prometheus_data:
+  alertmanager_data:

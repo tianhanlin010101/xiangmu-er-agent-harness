@@ -1,0 +1,88 @@
+groups:
+  - name: agent-api
+    rules:
+      - alert: AgentApiDown
+        expr: up{job="agent-api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Agent API Prometheus target down"
+
+      - alert: AgentTaskFailureRateHigh
+        expr: |
+          (
+            sum(rate(agent_task_executions_total{outcome="failed"}[5m]))
+            /
+            sum(rate(agent_task_executions_total[5m]))
+          ) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent task execution failure rate > 5%"
+
+      - alert: AgentTaskLeaseExpired
+        expr: increase(agent_reaper_leases_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent task lease was reaped"
+
+      - alert: AgentTaskHeartbeatMiss
+        expr: increase(agent_task_heartbeat_miss_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent task heartbeat lost ownership/status"
+
+      - alert: AgentTaskHeartbeatErrors
+        expr: increase(agent_task_heartbeat_errors_total[5m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent task heartbeat errors"
+
+      - alert: AgentTaskExecutionSlow
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(agent_task_execution_duration_seconds_bucket[10m]))
+          ) > 30
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent task execution P95 > 30s"
+
+      - alert: AgentWaitingBacklog
+        expr: sum(agent_tasks_by_status{status="waiting"}) > 20
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent waiting tasks > 20"
+
+      - alert: AgentWaitingExpired
+        expr: increase(agent_reaper_waiting_total[15m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent waiting tasks expired"
+
+      - alert: AgentHttp5xxRateHigh
+        expr: |
+          (
+            sum(rate(agent_http_requests_total{status=~"5.."}[5m]))
+            /
+            sum(rate(agent_http_requests_total[5m]))
+          ) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent HTTP 5xx rate > 5%"

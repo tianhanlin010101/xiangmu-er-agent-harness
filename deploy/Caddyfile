@@ -1,0 +1,27 @@
+{
+    email {$ACME_EMAIL}
+    admin off
+}
+
+{$SITE_ADDRESS} {
+    encode zstd gzip
+
+    request_body {
+        max_size 1MB
+    }
+
+    reverse_proxy api:8000
+
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "no-referrer"
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        -Server
+    }
+
+    log {
+        output stdout
+        format json
+    }
+}
