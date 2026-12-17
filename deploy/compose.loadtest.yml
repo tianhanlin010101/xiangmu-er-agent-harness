@@ -38,6 +38,8 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
     image: agent-harness-api:0.3.0
     environment:
       APP_ENV: prod

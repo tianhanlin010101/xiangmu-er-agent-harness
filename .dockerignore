@@ -10,6 +10,8 @@ __pycache__
 .env.*
 deploy/.env*
 deploy/secrets
+deploy/alertmanager/alertmanager.yml
+deploy/loadtest
 tests
 evals
 reports

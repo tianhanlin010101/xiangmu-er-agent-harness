@@ -1,0 +1,10 @@
+services:
+  api:
+    environment:
+      MCP_CONFIG: /app/mcp_servers.json
+    secrets:
+      - dashscope_api_key
+
+secrets:
+  dashscope_api_key:
+    file: ./secrets/dashscope_api_key
