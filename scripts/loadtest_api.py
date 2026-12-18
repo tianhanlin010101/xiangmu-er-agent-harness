@@ -272,6 +272,10 @@ async def _sample_inflight(client: httpx.AsyncClient, base: str, headers: dict[s
 
 
 def _markdown(report: dict) -> str:
+    if report["llm_mode"] == "fake":
+        llm_line = f"- 假 LLM 延迟：{report['fake_llm_delay_ms']}ms；语义/MCP/KB：{report['feature_flags']}"
+    else:
+        llm_line = f"- LLM：真实模型（小流量）；语义/MCP/KB：{report['feature_flags']}"
     lines = [
         f"# 压测报告 {report['version']}",
         "",
@@ -280,7 +284,7 @@ def _markdown(report: dict) -> str:
         f"- 镜像：{report['image_tag']}",
         f"- digest：{report['image_digest'] or '（未提供）'}",
         f"- 配置：requests={report['requests']} concurrency={report['concurrency']} timeout={report['timeout_s']}s",
-        f"- 假 LLM 延迟：{report['fake_llm_delay_ms']}ms；语义/MCP/KB：{report['feature_flags']}",
+        llm_line,
         f"- 直方图窗口样本：{report['server_exec_samples']}（已扣历史 {report['server_exec_history']}）",
         f"- 说明：{report['notes']}",
         "",
@@ -379,8 +383,9 @@ async def _run(args: argparse.Namespace) -> int:
     samples = after_count - history
     server_p95, overflow = _histogram_approx_p95(delta_buckets, samples)
     max_in_flight = max(inflight) if inflight else 0.0
+    mode_label = "假 LLM" if args.llm_mode == "fake" else "真实 LLM 小流量"
     notes = (
-        "假 LLM 压测；服务端指标是 Histogram 近似 P95，用运行前后桶差值，"
+        f"{mode_label}压测；服务端指标是 Histogram 近似 P95，用运行前后桶差值，"
         "按有限桶线性插值，宽桶内可能高于客户端经验分位。"
     )
     if overflow:
@@ -399,7 +404,7 @@ async def _run(args: argparse.Namespace) -> int:
             " 槽位在 worker 收尾时才释放，客户端看到终态后立即重提可能撞窗；应对 429 做有限次退避重试，不要扩并发或改状态机来消掉。"
         )
     elif max_in_flight + 0.01 < args.concurrency:
-        rec = "观测并发低于配置值，瓶颈可能在假 LLM 或提交节奏，还不能据此决定拆 worker。"
+        rec = "观测并发低于配置值，瓶颈可能在下游模型或提交节奏，还不能据此决定拆 worker。"
     else:
         rec = "配置并发下任务能跑完且无失败。是否拆 worker 取决于目标并发下的 P95 是否可接受；本轮没有实现任务硬超时。"
 
@@ -415,7 +420,8 @@ async def _run(args: argparse.Namespace) -> int:
         "concurrency": args.concurrency,
         "configured_concurrency": args.concurrency,
         "timeout_s": args.timeout,
-        "fake_llm_delay_ms": args.fake_llm_delay_ms,
+        "llm_mode": args.llm_mode,
+        "fake_llm_delay_ms": args.fake_llm_delay_ms if args.llm_mode == "fake" else None,
         "feature_flags": args.feature_flags,
         "server_exec_samples": int(samples) if samples >= 0 else None,
         "server_exec_history": int(history),
@@ -466,6 +472,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--git-sha", default="")
     parser.add_argument("--image-tag", default="agent-harness-api:0.3.0")
     parser.add_argument("--image-digest", default="")
+    parser.add_argument("--llm-mode", choices=("fake", "real"), default="fake")
     parser.add_argument("--fake-llm-delay-ms", type=int, default=500)
     parser.add_argument(
         "--feature-flags",
