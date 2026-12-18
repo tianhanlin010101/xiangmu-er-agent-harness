@@ -15,6 +15,7 @@ deploy/loadtest
 tests
 evals
 reports
+backups
 docs
 *.md
 .github
