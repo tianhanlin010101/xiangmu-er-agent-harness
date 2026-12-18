@@ -222,6 +222,8 @@ $digest = docker image inspect --format "{{.Id}}" agent-harness-api:0.3.0
 # 若要断言运行前 Histogram 为空，先重启 loadtest API，再加 --fresh-metrics
 ```
 
+D4 真实模型补测使用 `--llm-mode real`；本轮 20 个请求、并发 4、真实 DeepSeek 小流量的结果和 worker 判断见 [docs/loadtest-d4-real-assessment.md](docs/loadtest-d4-real-assessment.md)。
+
 ## 技能
 
 `SKILLS_DIR` 的相对路径按项目根解析，与从哪个目录启动无关；空则不启用。每个子目录一份 `SKILL.md`，frontmatter 要有 `name` 和 `description`。启动时不读文件；第一次拼目录或调用 `skill` 时扫描，改文件需重启进程。目录不存在、为空、或没有 `*/SKILL.md` 时，不注册 `skill` 工具、提示词不加目录。
