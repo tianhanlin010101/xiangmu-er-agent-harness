@@ -130,10 +130,8 @@ services:
       SEMANTIC_ENABLED: "false"
       MCP_CONFIG: ""
       LLM_API_KEY: loadtest-key
-      PYTHONPATH: /app/src
     volumes:
       - ../knowledge:/data/knowledge:ro
-      - ../src:/app/src:ro
       - ./loadtest/seed_kb_index_job.py:/app/seed_kb_index_job.py:ro
     extra_hosts:
       - "postgres:172.30.10.10"
