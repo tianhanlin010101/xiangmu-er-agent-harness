@@ -62,7 +62,11 @@
 - 没有验证多 API 实例、硬超时和任务恢复；
 - 真实模型网络延迟有波动，20 个样本的 P95 只适合作为本轮基线。
 
-**下一步建议：保持单进程，继续用当前 `API_MAX_CONCURRENCY`；如果以后有更高的目标并发/QPS、多实例需求或任务硬超时需求，再重新做更大规模、更多任务类型的压测，然后进入 E1/E2 worker 设计。**
+**下一步建议（历史）：保持单进程，继续用当时的 `API_MAX_CONCURRENCY`；更高目标并发/QPS、多实例或硬超时再评估 E1/E2。**
+
+### 后续拓扑更新（不删除本轮 D4 证据）
+
+自 `ops/api-concurrency-12` 起，目标改为：**1×API（默认并发 12）+ 1×知识库 worker**（Postgres `kb_job` 队列，无 Redis/Celery、无第二 API）。D4 的「4 并发暂不拆通用 Agent worker」结论仍然成立；知识库耗时工作已拆到独立 kb-worker。API-only 12 并发见 [loadtest-c12.md](loadtest-c12.md)；API 与 kb-worker 并行见 [loadtest-c12-with-kb-worker.md](loadtest-c12-with-kb-worker.md)。
 
 ## 测试环境发现（不属于业务代码）
 

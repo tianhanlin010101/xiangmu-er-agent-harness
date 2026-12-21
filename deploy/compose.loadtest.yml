@@ -34,6 +34,27 @@ services:
       default:
         ipv4_address: 172.30.10.11
 
+  weaviate:
+    image: semitechnologies/weaviate:1.28.5
+    environment:
+      QUERY_DEFAULTS_LIMIT: "25"
+      AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "true"
+      PERSISTENCE_DATA_PATH: "/var/lib/weaviate"
+      DEFAULT_VECTORIZER_MODULE: "none"
+      CLUSTER_HOSTNAME: "node1"
+      DISABLE_TELEMETRY: "true"
+    volumes:
+      - loadtest_weaviate:/var/lib/weaviate
+    networks:
+      default:
+        ipv4_address: 172.30.10.13
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/v1/.well-known/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
   api:
     build:
       context: ..
@@ -80,5 +101,51 @@ services:
       start_period: 30s
     stop_grace_period: 25s
 
+  # 与 API 同镜像、不同命令；不对外暴露端口。压测用假 embedding + 真 Weaviate。
+  kb-worker:
+    image: agent-harness-api:0.3.0
+    command:
+      [
+        "python",
+        "-m",
+        "agent_app.knowledge.worker",
+        "--poll-seconds",
+        "1",
+        "--lease-seconds",
+        "120",
+      ]
+    environment:
+      APP_ENV: prod
+      POSTGRES_DSN: postgresql://agent:${LOADTEST_POSTGRES_PASSWORD}@postgres:5432/agent_loadtest
+      EMBEDDING_ENABLED: "true"
+      KB_WORKER_FAKE_EMBEDDING: "true"
+      EMBEDDING_DIM: "1024"
+      WEAVIATE_URL: http://weaviate:8080
+      WEAVIATE_GRPC_PORT: "50051"
+      KB_DATA_ROOT: /data/knowledge
+      SEMANTIC_ENABLED: "false"
+      MCP_CONFIG: ""
+      LLM_API_KEY: loadtest-key
+    volumes:
+      - ../knowledge:/data/knowledge:ro
+      - ./loadtest/seed_kb_index_job.py:/app/seed_kb_index_job.py:ro
+    extra_hosts:
+      - "postgres:172.30.10.10"
+      - "weaviate:172.30.10.13"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      weaviate:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    stop_grace_period: 20s
+
 volumes:
   loadtest_pgdata:
+  loadtest_weaviate:

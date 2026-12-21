@@ -5,6 +5,12 @@ services:
     secrets:
       - embedding_api_key
 
+  kb-worker:
+    environment:
+      EMBEDDING_ENABLED: "true"
+    secrets:
+      - embedding_api_key
+
 secrets:
   embedding_api_key:
     file: ./secrets/embedding_api_key

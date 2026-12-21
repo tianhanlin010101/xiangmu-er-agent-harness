@@ -25,6 +25,7 @@ from agent_app.knowledge.factory import (
     build_indexer,
     build_ingestor,
     build_job_store,
+    open_weaviate,
 )
 from agent_app.knowledge.fts_store import PgFtsStore
 from agent_app.knowledge.indexer import ChunkIndexer
@@ -319,8 +320,27 @@ class KbWorker:
             or self._ingestor is not None
         ):
             db = self._ensure_work_db()
+        settings = self._settings_or_load()
+        # 压测栈可开 KB_WORKER_FAKE_EMBEDDING=1，用假向量 + 真 Weaviate，避免依赖外部 embedding API。
+        fake = os.environ.get("KB_WORKER_FAKE_EMBEDDING", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        if fake and connect_vector:
+            from agent_app.knowledge.embeddings import FakeEmbedder
+
+            store = open_weaviate(settings)
+            store.ensure_collection()
+            self._indexer = ChunkIndexer(
+                db=db if db is not None else self._ensure_work_db(),
+                settings=settings,
+                embedder=FakeEmbedder(dim=settings.embedding_dim),
+                weaviate=store,
+            )
+            return self._indexer
         self._indexer = build_indexer(
-            self._settings_or_load(),
+            settings,
             db=db,
             connect_vector=connect_vector,
         )
