@@ -1,7 +1,8 @@
-"""知识库异步任务队列：入队与查询。本模块不执行入库/索引。"""
+"""知识库异步任务队列：入队、领取、租约与收尾。"""
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -58,7 +59,7 @@ def validate_job_payload(job_type: str, payload: dict[str, Any]) -> dict[str, An
 
 
 class PgKbJobStore:
-    """Postgres 任务表读写。阶段 2 只入队/查询，不领取执行。"""
+    """Postgres 任务表：入队/查询/领取/租约。执行逻辑在 worker，不在本类。"""
 
     def __init__(self, db) -> None:
         self._db = db
@@ -174,6 +175,160 @@ class PgKbJobStore:
                 params,
             ).fetchall()
         return [_row_to_job(row) for row in rows]
+
+    def claim_next(
+        self,
+        *,
+        owner: str,
+        job_type: str = "index",
+        lease_seconds: float = 60,
+    ) -> KbJob | None:
+        """领取一条可执行任务（pending，或租约已过期的 running）。SKIP LOCKED 防双领。"""
+        owner = (owner or "").strip()
+        if not owner:
+            raise ConfigError("领取任务必须提供 owner")
+        if job_type not in KB_JOB_TYPES:
+            raise ConfigError(f"无效任务类型：{job_type}")
+        if lease_seconds <= 0:
+            raise ConfigError("lease_seconds 必须 > 0")
+        lease_until = _utcnow() + timedelta(seconds=lease_seconds)
+        with self._db.connection() as conn:
+            row = conn.execute(
+                """
+                WITH candidate AS (
+                    SELECT job_id
+                      FROM kb_job
+                     WHERE job_type = %s
+                       AND (
+                            status = 'pending'
+                         OR (
+                                status = 'running'
+                            AND lease_expires_at IS NOT NULL
+                            AND lease_expires_at < now()
+                            )
+                       )
+                     ORDER BY created_at ASC, job_id ASC
+                     FOR UPDATE SKIP LOCKED
+                     LIMIT 1
+                )
+                UPDATE kb_job AS j
+                   SET status = 'running',
+                       owner = %s,
+                       attempts = j.attempts + 1,
+                       lease_expires_at = %s,
+                       started_at = COALESCE(j.started_at, now()),
+                       finished_at = NULL,
+                       error = CASE
+                           WHEN j.status = 'pending' THEN ''
+                           ELSE j.error
+                       END
+                  FROM candidate
+                 WHERE j.job_id = candidate.job_id
+             RETURNING j.*
+                """,
+                (job_type, owner, lease_until),
+            ).fetchone()
+            conn.commit()
+        return _row_to_job(row) if row else None
+
+    def renew_lease(
+        self,
+        job_id: UUID,
+        *,
+        owner: str,
+        lease_seconds: float = 60,
+    ) -> KbJob | None:
+        """仅当前 owner 持有的 running 任务可续租。"""
+        owner = (owner or "").strip()
+        if not owner:
+            raise ConfigError("续租必须提供 owner")
+        if lease_seconds <= 0:
+            raise ConfigError("lease_seconds 必须 > 0")
+        lease_until = _utcnow() + timedelta(seconds=lease_seconds)
+        with self._db.connection() as conn:
+            row = conn.execute(
+                """
+                UPDATE kb_job
+                   SET lease_expires_at = %s
+                 WHERE job_id = %s
+                   AND owner = %s
+                   AND status = 'running'
+             RETURNING *
+                """,
+                (lease_until, job_id, owner),
+            ).fetchone()
+            conn.commit()
+        return _row_to_job(row) if row else None
+
+    def mark_succeeded(self, job_id: UUID, *, owner: str) -> KbJob | None:
+        owner = (owner or "").strip()
+        if not owner:
+            raise ConfigError("完成任务必须提供 owner")
+        with self._db.connection() as conn:
+            row = conn.execute(
+                """
+                UPDATE kb_job
+                   SET status = 'succeeded',
+                       error = '',
+                       owner = '',
+                       lease_expires_at = NULL,
+                       finished_at = now()
+                 WHERE job_id = %s
+                   AND owner = %s
+                   AND status = 'running'
+             RETURNING *
+                """,
+                (job_id, owner),
+            ).fetchone()
+            conn.commit()
+        return _row_to_job(row) if row else None
+
+    def mark_failed(
+        self,
+        job_id: UUID,
+        *,
+        owner: str,
+        error: str,
+    ) -> KbJob | None:
+        """失败：未达 max_attempts 则回 pending 可重试，否则 failed。"""
+        owner = (owner or "").strip()
+        if not owner:
+            raise ConfigError("标记失败必须提供 owner")
+        message = (error or "").strip() or "unknown error"
+        if len(message) > 2000:
+            message = message[:2000]
+        with self._db.connection() as conn:
+            row = conn.execute(
+                """
+                UPDATE kb_job
+                   SET status = CASE
+                           WHEN attempts >= max_attempts THEN 'failed'
+                           ELSE 'pending'
+                       END,
+                       error = %s,
+                       owner = '',
+                       lease_expires_at = NULL,
+                       finished_at = CASE
+                           WHEN attempts >= max_attempts THEN now()
+                           ELSE NULL
+                       END,
+                       started_at = CASE
+                           WHEN attempts >= max_attempts THEN started_at
+                           ELSE NULL
+                       END
+                 WHERE job_id = %s
+                   AND owner = %s
+                   AND status = 'running'
+             RETURNING *
+                """,
+                (message, job_id, owner),
+            ).fetchone()
+            conn.commit()
+        return _row_to_job(row) if row else None
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def _row_to_job(row) -> KbJob:
