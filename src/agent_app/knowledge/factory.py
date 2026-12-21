@@ -134,6 +134,14 @@ def build_ingestor(settings: Settings | None = None) -> Ingestor:
     )
 
 
+def build_job_store(settings: Settings | None = None):
+    """用途：知识库异步任务入队/查询。不执行入库或索引。"""
+    from agent_app.knowledge.job_store import PgKbJobStore
+
+    resolved = settings if settings is not None else load_settings()
+    return PgKbJobStore(_database(resolved))
+
+
 def _database(settings: Settings):
     dsn = settings.postgres_dsn.strip()
     if not dsn:
