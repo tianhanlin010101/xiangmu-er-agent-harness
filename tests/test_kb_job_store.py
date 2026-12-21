@@ -34,6 +34,56 @@ def test_validate_rejects_file_body_fields() -> None:
         )
 
 
+def test_validate_rejects_doc_key_and_version_label_in_payload() -> None:
+    with pytest.raises(ConfigError, match="frontmatter"):
+        validate_job_payload(
+            "ingest",
+            {
+                "source_path": "knowledge/a.md",
+                "uploaded_by": "admin",
+                "doc_key": "refund",
+            },
+        )
+    with pytest.raises(ConfigError, match="version_label"):
+        validate_job_payload(
+            "ingest",
+            {
+                "source_path": "knowledge/a.md",
+                "uploaded_by": "admin",
+                "version_label": "v1",
+            },
+        )
+
+
+def test_enqueue_cli_rejects_doc_key_and_omits_from_help(capsys) -> None:
+    import scripts.enqueue_kb_job as enqueue_mod
+
+    with pytest.raises(SystemExit) as help_exc:
+        enqueue_mod.main(["enqueue", "--help"])
+    assert help_exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--doc-key" not in help_text
+    assert "--version-label" not in help_text
+
+    with pytest.raises(SystemExit) as bad_exc:
+        enqueue_mod.main(
+            [
+                "enqueue",
+                "--type",
+                "ingest",
+                "--kb-id",
+                str(uuid4()),
+                "--path",
+                "knowledge/a.md",
+                "--doc-key",
+                "refund",
+            ]
+        )
+    assert bad_exc.value.code == 2  # argparse 未知参数
+    err = capsys.readouterr().err
+    assert "doc-key" in err or "unrecognized" in err.lower()
+
+
 def test_validate_index_needs_document_or_kb() -> None:
     with pytest.raises(ConfigError, match="document_id"):
         validate_job_payload("index", {})

@@ -42,10 +42,6 @@ def _cmd_enqueue(args: argparse.Namespace) -> int:
             "source_path": args.path,
             "uploaded_by": args.by,
         }
-        if args.doc_key:
-            payload["doc_key"] = args.doc_key
-        if args.version_label:
-            payload["version_label"] = args.version_label
     else:
         if not args.document_id.strip() and not args.kb_id.strip():
             raise ConfigError("index 需要 --document-id 或 --kb-id")
@@ -107,8 +103,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     enqueue.add_argument("--document-id", default="", help="index：文档 UUID")
     enqueue.add_argument("--by", default="admin", help="创建人 / ingest 的 uploaded_by")
-    enqueue.add_argument("--doc-key", default="")
-    enqueue.add_argument("--version-label", default="")
     enqueue.add_argument("--max-attempts", type=int, default=3)
     enqueue.set_defaults(func=_cmd_enqueue)
 

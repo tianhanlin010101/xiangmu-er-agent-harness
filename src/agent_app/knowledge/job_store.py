@@ -23,6 +23,9 @@ _FORBIDDEN_PAYLOAD_KEYS = frozenset(
     }
 )
 
+# 文档标识只来自 Markdown frontmatter，禁止经任务 payload 传入。
+_FRONTMATTER_ONLY_KEYS = frozenset({"doc_key", "version_label"})
+
 
 def validate_job_payload(job_type: str, payload: dict[str, Any]) -> dict[str, Any]:
     """用途：校验任务输入。禁止把大文本/文件正文写进 payload。"""
@@ -36,6 +39,14 @@ def validate_job_payload(job_type: str, payload: dict[str, Any]) -> dict[str, An
             "payload 不能包含文件正文或大文本字段："
             + ", ".join(bad)
             + "。请只传路径或 document_id 等标识。"
+        )
+    frontmatter_keys = sorted(key for key in payload if key in _FRONTMATTER_ONLY_KEYS)
+    if frontmatter_keys:
+        raise ConfigError(
+            "payload 不能包含 "
+            + ", ".join(frontmatter_keys)
+            + "。请写在 Markdown frontmatter（doc_key/doc_id、version_label/version），"
+            "不要经入队参数或 payload 传入。"
         )
     cleaned = {str(k): v for k, v in payload.items()}
     if job_type == "ingest":
