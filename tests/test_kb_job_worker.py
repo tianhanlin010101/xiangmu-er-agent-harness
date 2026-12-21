@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 from datetime import timedelta
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -9,10 +10,13 @@ import pytest
 from agent_app.config import load_settings
 from agent_app.knowledge.embeddings import FakeEmbedder
 from agent_app.knowledge.exceptions import ConfigError, DatabaseUnavailable
-from agent_app.knowledge.factory import build_job_store
+from agent_app.knowledge.factory import build_ingestor, build_job_store
 from agent_app.knowledge.indexer import ChunkIndexer
 from agent_app.knowledge.job_store import PgKbJobStore
-from agent_app.knowledge.worker import KbIndexWorker
+from agent_app.knowledge.worker import KbIndexWorker, KbWorker, resolve_source_path
+
+ROOT = Path(__file__).resolve().parents[1]
+REFUND = ROOT / "knowledge" / "refund-policy.md"
 
 
 def _open_store() -> PgKbJobStore:
@@ -50,6 +54,14 @@ def test_worker_rejects_bad_lease() -> None:
 
     with pytest.raises(ConfigError, match="lease_seconds"):
         KbIndexWorker(_NoDb(), owner="w1", lease_seconds=0)  # type: ignore[arg-type]
+
+
+def test_resolve_source_path_absolute_and_data_root(tmp_path: Path) -> None:
+    abs_file = tmp_path / "a.md"
+    abs_file.write_text("# a\n", encoding="utf-8")
+    assert resolve_source_path(str(abs_file)) == abs_file
+    rel = resolve_source_path("sub/b.md", data_root=str(tmp_path))
+    assert rel == (tmp_path / "sub" / "b.md").resolve()
 
 
 @pytest.mark.integration
@@ -338,8 +350,8 @@ class _CountingWeaviate:
 def test_worker_reuses_indexer_and_closes_owned_resources(monkeypatch) -> None:
     builds: list[ChunkIndexer] = []
 
-    def _fake_build_indexer(settings=None, **_kwargs):
-        db = _CountingDb()
+    def _fake_build_indexer(settings=None, **kwargs):
+        db = kwargs.get("db") or _CountingDb()
         indexer = ChunkIndexer(
             db=db,
             settings=settings or load_settings(),
@@ -349,6 +361,9 @@ def test_worker_reuses_indexer_and_closes_owned_resources(monkeypatch) -> None:
         builds.append(indexer)
         return indexer
 
+    monkeypatch.setattr(
+        "agent_app.knowledge.worker._database", lambda _settings: _CountingDb()
+    )
     monkeypatch.setattr(
         "agent_app.knowledge.worker.build_indexer", _fake_build_indexer
     )
@@ -435,6 +450,203 @@ def test_worker_reuses_indexer_and_closes_owned_resources(monkeypatch) -> None:
     # 再次 close 幂等
     worker.close()
     assert _CountingDb.closed == 1
+
+
+@pytest.mark.integration
+def test_claim_ingest_and_index_by_created_order() -> None:
+    store = _open_store()
+    ingestor = build_ingestor(load_settings())
+    kb, _rule = ingestor.ensure_knowledge_base(
+        tenant_id="job-test",
+        store_id="store-1",
+        name=f"kb-claim-{uuid4().hex[:8]}",
+    )
+    ingest_job = store.enqueue(
+        job_type="ingest",
+        knowledge_base_id=kb.knowledge_base_id,
+        payload={"source_path": str(REFUND), "uploaded_by": "tester"},
+        created_by="worker-test",
+    )
+    index_job = store.enqueue(
+        job_type="index",
+        payload={"document_id": str(uuid4())},
+        created_by="worker-test",
+    )
+    try:
+        first = store.claim_next(
+            owner="mix-w",
+            job_types=("ingest", "index"),
+            lease_seconds=30,
+        )
+        assert first is not None
+        assert first.job_id == ingest_job.job_id
+        assert first.job_type == "ingest"
+        second = store.claim_next(
+            owner="mix-w",
+            job_types=("ingest", "index"),
+            lease_seconds=30,
+        )
+        assert second is not None
+        assert second.job_id == index_job.job_id
+    finally:
+        _delete_jobs(store, ingest_job.job_id, index_job.job_id)
+        with store._db.connection() as conn:
+            conn.execute(
+                "DELETE FROM kb_knowledge_base WHERE knowledge_base_id = %s",
+                (kb.knowledge_base_id,),
+            )
+            conn.commit()
+
+
+@pytest.mark.integration
+def test_worker_ingest_with_callback_then_leaves_api_untouched() -> None:
+    store = _open_store()
+    ingestor = build_ingestor(load_settings())
+    kb, _rule = ingestor.ensure_knowledge_base(
+        tenant_id="job-test",
+        store_id="store-1",
+        name=f"kb-ingest-cb-{uuid4().hex[:8]}",
+    )
+    job = store.enqueue(
+        job_type="ingest",
+        knowledge_base_id=kb.knowledge_base_id,
+        payload={"source_path": str(REFUND), "uploaded_by": "tester"},
+        created_by="worker-test",
+    )
+    seen: list = []
+
+    def _fake_ingest(item) -> None:
+        seen.append(item.job_id)
+
+    worker = KbWorker(
+        store,
+        owner="ingest-cb",
+        lease_seconds=30,
+        renew=False,
+        run_ingest=_fake_ingest,
+        job_types=("ingest",),
+    )
+    try:
+        done = worker.run_once()
+        assert done is not None
+        assert done.status == "succeeded"
+        assert seen == [job.job_id]
+    finally:
+        _delete_jobs(store, job.job_id)
+        with store._db.connection() as conn:
+            conn.execute(
+                "DELETE FROM kb_knowledge_base WHERE knowledge_base_id = %s",
+                (kb.knowledge_base_id,),
+            )
+            conn.commit()
+
+
+@pytest.mark.integration
+def test_worker_ingest_real_path_skips_vector() -> None:
+    store = _open_store()
+    settings = load_settings()
+    work_ingestor = build_ingestor(settings)
+    kb, _rule = work_ingestor.ensure_knowledge_base(
+        tenant_id="job-test",
+        store_id="store-1",
+        name=f"kb-ingest-real-{uuid4().hex[:8]}",
+    )
+    job = store.enqueue(
+        job_type="ingest",
+        knowledge_base_id=kb.knowledge_base_id,
+        payload={"source_path": str(REFUND), "uploaded_by": "tester"},
+        created_by="worker-test",
+    )
+    # 与 job store 共用 db：worker 不得在 close 时关掉它
+    worker = KbWorker(
+        store,
+        owner="ingest-real",
+        lease_seconds=120,
+        renew=False,
+        settings=settings,
+        ingestor=work_ingestor,
+        job_types=("ingest",),
+        skip_vector_on_ingest=True,
+    )
+    try:
+        done = worker.run_once()
+        assert done is not None
+        assert done.status == "succeeded"
+        docs = work_ingestor.documents.list_for_kb(kb.knowledge_base_id)
+        assert len(docs) >= 1
+        worker.close()
+        with store._db.connection() as conn:
+            conn.execute("SELECT 1")
+    finally:
+        _delete_jobs(store, job.job_id)
+        with store._db.connection() as conn:
+            conn.execute(
+                "DELETE FROM kb_chunk WHERE knowledge_base_id = %s",
+                (kb.knowledge_base_id,),
+            )
+            conn.execute(
+                "DELETE FROM kb_document WHERE knowledge_base_id = %s",
+                (kb.knowledge_base_id,),
+            )
+            conn.execute(
+                "DELETE FROM kb_ingest_run WHERE knowledge_base_id = %s",
+                (kb.knowledge_base_id,),
+            )
+            conn.execute(
+                "DELETE FROM kb_chunk_rule WHERE knowledge_base_id = %s",
+                (kb.knowledge_base_id,),
+            )
+            conn.execute(
+                "DELETE FROM kb_knowledge_base WHERE knowledge_base_id = %s",
+                (kb.knowledge_base_id,),
+            )
+            conn.commit()
+
+
+@pytest.mark.integration
+def test_worker_ingest_missing_file_retries() -> None:
+    store = _open_store()
+    settings = load_settings()
+    work_ingestor = build_ingestor(settings)
+    kb, _rule = work_ingestor.ensure_knowledge_base(
+        tenant_id="job-test",
+        store_id="store-1",
+        name=f"kb-missing-{uuid4().hex[:8]}",
+    )
+    job = store.enqueue(
+        job_type="ingest",
+        knowledge_base_id=kb.knowledge_base_id,
+        payload={
+            "source_path": str(ROOT / "knowledge" / "no-such-file.md"),
+            "uploaded_by": "tester",
+        },
+        created_by="worker-test",
+        max_attempts=3,
+    )
+    worker = KbWorker(
+        store,
+        owner="ingest-missing",
+        lease_seconds=30,
+        renew=False,
+        settings=settings,
+        ingestor=work_ingestor,
+        job_types=("ingest",),
+        skip_vector_on_ingest=True,
+    )
+    try:
+        done = worker.run_once()
+        assert done is not None
+        assert done.status == "pending"
+        assert "不存在" in done.error
+        assert done.attempts == 1
+    finally:
+        _delete_jobs(store, job.job_id)
+        with store._db.connection() as conn:
+            conn.execute(
+                "DELETE FROM kb_knowledge_base WHERE knowledge_base_id = %s",
+                (kb.knowledge_base_id,),
+            )
+            conn.commit()
 
 
 @pytest.mark.integration

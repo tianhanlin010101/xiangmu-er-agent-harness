@@ -92,13 +92,19 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="知识库异步任务入队/查询（不执行作业）")
+    parser = argparse.ArgumentParser(
+        description="知识库异步任务入队/查询（不执行；由 run_kb_worker 消费）"
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     enqueue = sub.add_parser("enqueue", help="写入 pending 任务")
     enqueue.add_argument("--type", choices=["ingest", "index"], required=True)
     enqueue.add_argument("--kb-id", default="", help="知识库 UUID")
-    enqueue.add_argument("--path", default="", help="ingest：源文件路径（不含正文）")
+    enqueue.add_argument(
+        "--path",
+        default="",
+        help="ingest：源文件/目录路径（不含正文；worker 须能访问，可用 KB_DATA_ROOT）",
+    )
     enqueue.add_argument("--document-id", default="", help="index：文档 UUID")
     enqueue.add_argument("--by", default="admin", help="创建人 / ingest 的 uploaded_by")
     enqueue.add_argument("--doc-key", default="")

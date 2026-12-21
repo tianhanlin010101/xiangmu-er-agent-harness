@@ -1,4 +1,4 @@
-"""独立进程入口：知识库 index worker（与 API 同镜像、不同命令）。"""
+"""独立进程入口：知识库 ingest/index worker（与 API 同镜像、不同命令）。"""
 
 from __future__ import annotations
 

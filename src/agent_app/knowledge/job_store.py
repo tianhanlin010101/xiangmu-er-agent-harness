@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Sequence
 from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
@@ -180,17 +180,20 @@ class PgKbJobStore:
         self,
         *,
         owner: str,
-        job_type: str = "index",
+        job_type: str | None = "index",
+        job_types: Sequence[str] | None = None,
         lease_seconds: float = 60,
     ) -> KbJob | None:
-        """领取一条可执行任务（pending，或租约已过期的 running）。SKIP LOCKED 防双领。"""
+        """领取一条可执行任务（pending，或租约已过期的 running）。SKIP LOCKED 防双领。
+
+        job_types 优先；否则用单个 job_type。传多个类型时按 created_at 全局最早先领。
+        """
         owner = (owner or "").strip()
         if not owner:
             raise ConfigError("领取任务必须提供 owner")
-        if job_type not in KB_JOB_TYPES:
-            raise ConfigError(f"无效任务类型：{job_type}")
         if lease_seconds <= 0:
             raise ConfigError("lease_seconds 必须 > 0")
+        types = _normalize_claim_types(job_type=job_type, job_types=job_types)
         lease_until = _utcnow() + timedelta(seconds=lease_seconds)
         with self._db.connection() as conn:
             # 已达 max_attempts 的过期 running：直接 failed，禁止再次执行。
@@ -205,20 +208,20 @@ class PgKbJobStore:
                            WHEN error = '' THEN 'lease expired after max attempts'
                            ELSE error
                        END
-                 WHERE job_type = %s
+                 WHERE job_type = ANY(%s)
                    AND status = 'running'
                    AND lease_expires_at IS NOT NULL
                    AND lease_expires_at < now()
                    AND attempts >= max_attempts
                 """,
-                (job_type,),
+                (list(types),),
             )
             row = conn.execute(
                 """
                 WITH candidate AS (
                     SELECT job_id
                       FROM kb_job
-                     WHERE job_type = %s
+                     WHERE job_type = ANY(%s)
                        AND (
                             status = 'pending'
                          OR (
@@ -247,7 +250,7 @@ class PgKbJobStore:
                  WHERE j.job_id = candidate.job_id
              RETURNING j.*
                 """,
-                (job_type, owner, lease_until),
+                (list(types), owner, lease_until),
             ).fetchone()
             conn.commit()
         return _row_to_job(row) if row else None
@@ -350,6 +353,32 @@ class PgKbJobStore:
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _normalize_claim_types(
+    *,
+    job_type: str | None,
+    job_types: Sequence[str] | None,
+) -> tuple[str, ...]:
+    if job_types is not None:
+        raw = [str(item).strip() for item in job_types if str(item).strip()]
+    elif job_type is not None:
+        raw = [job_type.strip()] if job_type.strip() else []
+    else:
+        raw = list(KB_JOB_TYPES)
+    if not raw:
+        raise ConfigError("领取任务必须指定 job_type 或 job_types")
+    bad = sorted({item for item in raw if item not in KB_JOB_TYPES})
+    if bad:
+        raise ConfigError(f"无效任务类型：{', '.join(bad)}")
+    # 保序去重
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for item in raw:
+        if item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    return tuple(ordered)
 
 
 def _row_to_job(row) -> KbJob:
