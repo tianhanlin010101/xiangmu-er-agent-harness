@@ -29,7 +29,7 @@ services:
       retries: 10
 
   weaviate:
-    image: semitechnologies/weaviate:1.28.5
+    image: semitechnologies/weaviate:1.32.4
     restart: unless-stopped
     environment:
       QUERY_DEFAULTS_LIMIT: "25"

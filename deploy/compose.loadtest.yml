@@ -35,7 +35,8 @@ services:
         ipv4_address: 172.30.10.11
 
   weaviate:
-    image: semitechnologies/weaviate:1.28.5
+    # weaviate-client 4.25.x 要求服务端 ≥1.32
+    image: semitechnologies/weaviate:1.32.4
     environment:
       QUERY_DEFAULTS_LIMIT: "25"
       AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "true"
@@ -119,6 +120,9 @@ services:
       POSTGRES_DSN: postgresql://agent:${LOADTEST_POSTGRES_PASSWORD}@postgres:5432/agent_loadtest
       EMBEDDING_ENABLED: "true"
       KB_WORKER_FAKE_EMBEDDING: "true"
+      EMBEDDING_BASE_URL: http://127.0.0.1:9
+      EMBEDDING_API_KEY: loadtest-fake
+      EMBEDDING_MODEL: fake
       EMBEDDING_DIM: "1024"
       WEAVIATE_URL: http://weaviate:8080
       WEAVIATE_GRPC_PORT: "50051"
@@ -126,8 +130,10 @@ services:
       SEMANTIC_ENABLED: "false"
       MCP_CONFIG: ""
       LLM_API_KEY: loadtest-key
+      PYTHONPATH: /app/src
     volumes:
       - ../knowledge:/data/knowledge:ro
+      - ../src:/app/src:ro
       - ./loadtest/seed_kb_index_job.py:/app/seed_kb_index_job.py:ro
     extra_hosts:
       - "postgres:172.30.10.10"

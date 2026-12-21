@@ -51,7 +51,7 @@
 - 未改会话锁/幂等/状态机；未引入 Redis、第二 API 进程或知识库 worker。
 - 本轮在干净工作区复测，报告 `git_dirty=false`。
 
-**不能代替真实模型 12 并发结论**；也未跑知识库索引并行（后续阶段）。
+**不能代替真实模型 12 并发结论**。知识库索引并行见 [loadtest-c12-with-kb-worker.md](loadtest-c12-with-kb-worker.md)。
 
 ## 复现
 
