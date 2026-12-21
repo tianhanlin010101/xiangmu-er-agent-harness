@@ -6,8 +6,11 @@ from uuid import uuid4
 
 import pytest
 
+from agent_app.config import load_settings
+from agent_app.knowledge.embeddings import FakeEmbedder
 from agent_app.knowledge.exceptions import ConfigError, DatabaseUnavailable
 from agent_app.knowledge.factory import build_job_store
+from agent_app.knowledge.indexer import ChunkIndexer
 from agent_app.knowledge.job_store import PgKbJobStore
 from agent_app.knowledge.worker import KbIndexWorker
 
@@ -236,3 +239,255 @@ def test_renew_lease_extends_expiry() -> None:
         assert lost is None
     finally:
         _delete_jobs(store, job.job_id)
+
+
+@pytest.mark.integration
+def test_expired_at_max_attempts_becomes_failed_not_reclaimed() -> None:
+    """max_attempts=1：领取后租约过期，再次领取不得执行，最终 failed。"""
+    store = _open_store()
+    job = store.enqueue(
+        job_type="index",
+        payload={"document_id": str(uuid4())},
+        created_by="worker-test",
+        max_attempts=1,
+    )
+    executed = 0
+
+    def _should_not_run(_job) -> None:
+        nonlocal executed
+        executed += 1
+
+    worker = KbIndexWorker(
+        store,
+        owner="max-attempt-w",
+        lease_seconds=30,
+        renew=False,
+        run_index=_should_not_run,
+    )
+    try:
+        first = store.claim_next(owner="owner-1", job_type="index", lease_seconds=30)
+        assert first is not None
+        assert first.attempts == 1
+        with store._db.connection() as conn:
+            conn.execute(
+                """
+                UPDATE kb_job
+                   SET lease_expires_at = now() - interval '1 second'
+                 WHERE job_id = %s
+                """,
+                (job.job_id,),
+            )
+            conn.commit()
+
+        again = store.claim_next(owner="owner-2", job_type="index", lease_seconds=30)
+        assert again is None
+
+        final = store.get(job.job_id)
+        assert final is not None
+        assert final.status == "failed"
+        assert final.attempts == 1
+        assert final.attempts <= final.max_attempts
+        assert final.finished_at is not None
+        assert final.owner == ""
+        assert "max attempts" in final.error or final.error != ""
+
+        # worker 也不应再执行该任务
+        assert worker.run_once() is None
+        assert executed == 0
+    finally:
+        _delete_jobs(store, job.job_id)
+
+
+class _CountingDb:
+    created = 0
+    closed = 0
+
+    def __init__(self) -> None:
+        type(self).created += 1
+        self.closed_flag = False
+
+    def connection(self):  # pragma: no cover - unused in fake path
+        raise AssertionError("fake indexer db should not be used")
+
+    def close(self) -> None:
+        if not self.closed_flag:
+            type(self).closed += 1
+            self.closed_flag = True
+
+
+class _CountingEmbedder:
+    closed = 0
+
+    def embed(self, texts):
+        return [[0.0] * 8 for _ in texts]
+
+    def close(self) -> None:
+        type(self).closed += 1
+
+
+class _CountingWeaviate:
+    closed = 0
+
+    def upsert_many(self, payload, vectors):
+        return True, []
+
+    def close(self) -> None:
+        type(self).closed += 1
+
+
+def test_worker_reuses_indexer_and_closes_owned_resources(monkeypatch) -> None:
+    builds: list[ChunkIndexer] = []
+
+    def _fake_build_indexer(settings=None, **_kwargs):
+        db = _CountingDb()
+        indexer = ChunkIndexer(
+            db=db,
+            settings=settings or load_settings(),
+            embedder=_CountingEmbedder(),
+            weaviate=_CountingWeaviate(),
+        )
+        builds.append(indexer)
+        return indexer
+
+    monkeypatch.setattr(
+        "agent_app.knowledge.worker.build_indexer", _fake_build_indexer
+    )
+    _CountingDb.created = 0
+    _CountingDb.closed = 0
+    _CountingEmbedder.closed = 0
+    _CountingWeaviate.closed = 0
+
+    class _Store:
+        def __init__(self) -> None:
+            self.jobs = []
+            self.pool_closed = False
+
+        def claim_next(self, **_kwargs):
+            if not self.jobs:
+                return None
+            return self.jobs.pop(0)
+
+        def mark_succeeded(self, job_id, *, owner):
+            from agent_app.knowledge.models import KbJob
+
+            return KbJob(
+                job_id=job_id,
+                job_type="index",
+                payload={"document_id": str(uuid4())},
+                status="succeeded",
+                attempts=1,
+                max_attempts=3,
+                created_by="t",
+            )
+
+        def mark_failed(self, job_id, *, owner, error):  # pragma: no cover
+            raise AssertionError(error)
+
+    from agent_app.knowledge.models import KbJob
+
+    store = _Store()
+    j1 = KbJob(
+        job_id=uuid4(),
+        job_type="index",
+        payload={"document_id": str(uuid4())},
+        status="running",
+        attempts=1,
+        max_attempts=3,
+        owner="reuse-w",
+    )
+    j2 = KbJob(
+        job_id=uuid4(),
+        job_type="index",
+        payload={"document_id": str(uuid4())},
+        status="running",
+        attempts=1,
+        max_attempts=3,
+        owner="reuse-w",
+    )
+    store.jobs = [j1, j2]
+
+    calls = {"n": 0}
+
+    def _index_pending(self, **_kwargs):
+        calls["n"] += 1
+        return None
+
+    worker = KbIndexWorker(
+        store,  # type: ignore[arg-type]
+        owner="reuse-w",
+        lease_seconds=30,
+        renew=False,
+    )
+    # 走默认 _execute_index → _ensure_indexer，但 index_pending 打桩避免真查库
+    monkeypatch.setattr(ChunkIndexer, "index_pending", _index_pending)
+
+    assert worker.run_once() is not None
+    assert worker.run_once() is not None
+    assert len(builds) == 1
+    assert _CountingDb.created == 1
+    assert calls["n"] == 2
+    assert _CountingDb.closed == 0
+
+    worker.close()
+    assert _CountingDb.closed == 1
+    assert _CountingEmbedder.closed == 1
+    assert _CountingWeaviate.closed == 1
+    # 再次 close 幂等
+    worker.close()
+    assert _CountingDb.closed == 1
+
+
+@pytest.mark.integration
+def test_worker_default_path_with_fake_embedder_weaviate() -> None:
+    """覆盖默认 _execute_index（非 run_index），用假 embedder/Weaviate。"""
+    store = _open_store()
+    settings = load_settings()
+    job = store.enqueue(
+        job_type="index",
+        payload={"document_id": str(uuid4())},
+        created_by="worker-test",
+        max_attempts=2,
+    )
+
+    class _MemWeaviate:
+        def __init__(self) -> None:
+            self.closed = False
+            self.upserts = 0
+
+        def upsert_many(self, payload, vectors):
+            self.upserts += 1
+            return True, []
+
+        def close(self) -> None:
+            self.closed = True
+
+    wv = _MemWeaviate()
+    # 注入 indexer：与 job store 共用 db，worker 不得在 close 时关掉它
+    indexer = ChunkIndexer(
+        db=store._db,
+        settings=settings,
+        embedder=FakeEmbedder(dim=settings.embedding_dim),
+        weaviate=wv,
+    )
+    worker = KbIndexWorker(
+        store,
+        owner="real-path-w",
+        lease_seconds=30,
+        renew=False,
+        indexer=indexer,
+    )
+    try:
+        done = worker.run_once()
+        assert done is not None
+        assert done.status == "succeeded"
+        # 无 pending chunk 时 index_pending 仍成功返回；确认走了默认 indexer 路径
+        assert worker.indexer is indexer
+        worker.close()
+        # 外部注入：worker.close 不得关 weaviate，也不得关 job store 连接池
+        assert wv.closed is False
+        with store._db.connection() as conn:
+            conn.execute("SELECT 1")
+    finally:
+        wv.close()
+        _delete_jobs(store, job.job_id)
+

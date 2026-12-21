@@ -13,6 +13,7 @@ from uuid import UUID
 from agent_app.config import Settings, load_settings
 from agent_app.knowledge.exceptions import ConfigError, KnowledgeError
 from agent_app.knowledge.factory import build_indexer, build_job_store
+from agent_app.knowledge.indexer import ChunkIndexer
 from agent_app.knowledge.job_store import PgKbJobStore
 from agent_app.knowledge.models import KbJob
 
@@ -21,6 +22,25 @@ logger = logging.getLogger(__name__)
 
 def default_owner_id() -> str:
     return f"kb-worker-{socket.gethostname()}-{uuid.uuid4().hex[:8]}"
+
+
+def close_indexer(indexer: ChunkIndexer) -> None:
+    """关闭 indexer 持有的 Weaviate、embedding 客户端与其 Database 连接池。"""
+    weaviate = getattr(indexer, "weaviate", None)
+    if weaviate is not None:
+        closer = getattr(weaviate, "close", None)
+        if callable(closer):
+            closer()
+    embedder = getattr(indexer, "embedder", None)
+    if embedder is not None:
+        closer = getattr(embedder, "close", None)
+        if callable(closer):
+            closer()
+    db = getattr(indexer, "db", None)
+    if db is not None:
+        closer = getattr(db, "close", None)
+        if callable(closer):
+            closer()
 
 
 @dataclass
@@ -33,7 +53,7 @@ class WorkerResult:
 
 
 class KbIndexWorker:
-    """单任务串行：一次只 claim 一条 index；可选 1 条续租线程。"""
+    """单任务串行：一次只 claim 一条 index；可选 1 条续租线程；复用 indexer。"""
 
     def __init__(
         self,
@@ -45,6 +65,8 @@ class KbIndexWorker:
         index_limit: int = 1000,
         run_index: Callable[[KbJob], Any] | None = None,
         renew: bool = True,
+        settings: Settings | None = None,
+        indexer: ChunkIndexer | None = None,
     ) -> None:
         self._store = store
         self._owner = (owner or "").strip() or default_owner_id()
@@ -59,34 +81,58 @@ class KbIndexWorker:
         self._index_limit = index_limit
         self._run_index = run_index
         self._renew = renew
+        self._settings = settings
+        self._indexer = indexer
+        # 外部注入的 indexer 不由 worker 关闭，避免误关 job store 的连接池。
+        self._owns_indexer = indexer is None and run_index is None
         self._stop = threading.Event()
+        self._closed = False
 
     @property
     def owner(self) -> str:
         return self._owner
 
+    @property
+    def indexer(self) -> ChunkIndexer | None:
+        return self._indexer
+
     def stop(self) -> None:
         self._stop.set()
 
+    def close(self) -> None:
+        """释放 worker 自建的 indexer 资源；不关闭 job store。"""
+        if self._closed:
+            return
+        self._closed = True
+        self._stop.set()
+        if self._owns_indexer and self._indexer is not None:
+            close_indexer(self._indexer)
+            self._indexer = None
+
     def run_forever(self) -> WorkerResult:
         result = WorkerResult()
-        while not self._stop.is_set():
-            handled = self.run_once()
-            if handled is None:
-                result.idle_rounds += 1
-                self._stop.wait(self._poll_seconds)
-                continue
-            result.processed += 1
-            if handled.status == "succeeded":
-                result.succeeded += 1
-            elif handled.status == "failed":
-                result.failed += 1
-            elif handled.status == "pending":
-                result.retried += 1
+        try:
+            while not self._stop.is_set():
+                handled = self.run_once()
+                if handled is None:
+                    result.idle_rounds += 1
+                    self._stop.wait(self._poll_seconds)
+                    continue
+                result.processed += 1
+                if handled.status == "succeeded":
+                    result.succeeded += 1
+                elif handled.status == "failed":
+                    result.failed += 1
+                elif handled.status == "pending":
+                    result.retried += 1
+        finally:
+            self.close()
         return result
 
     def run_once(self) -> KbJob | None:
         """领取并处理至多一条 index 任务；无任务返回 None。"""
+        if self._closed:
+            raise ConfigError("worker 已关闭")
         job = self._store.claim_next(
             owner=self._owner,
             job_type="index",
@@ -155,6 +201,14 @@ class KbIndexWorker:
                 return
             logger.debug("event=kb_job_lease_renewed job_id=%s", job_id)
 
+    def _ensure_indexer(self) -> ChunkIndexer:
+        if self._indexer is not None:
+            return self._indexer
+        if not self._owns_indexer:
+            raise ConfigError("未配置 indexer")
+        self._indexer = build_indexer(self._settings)
+        return self._indexer
+
     def _execute_index(self, job: KbJob) -> None:
         if self._run_index is not None:
             self._run_index(job)
@@ -165,16 +219,12 @@ class KbIndexWorker:
         )
         if document_id is None and kb_id is None:
             raise ConfigError("index 任务缺少 document_id 与 knowledge_base_id")
-        indexer = build_indexer()
-        try:
-            indexer.index_pending(
-                knowledge_base_id=kb_id,
-                document_id=document_id,
-                limit=self._index_limit,
-            )
-        finally:
-            if indexer.weaviate is not None:
-                indexer.weaviate.close()
+        indexer = self._ensure_indexer()
+        indexer.index_pending(
+            knowledge_base_id=kb_id,
+            document_id=document_id,
+            limit=self._index_limit,
+        )
 
 
 def _optional_uuid(value: Any) -> UUID | None:
@@ -193,6 +243,7 @@ def build_index_worker(
     index_limit: int = 1000,
     renew: bool = True,
     run_index: Callable[[KbJob], Any] | None = None,
+    indexer: ChunkIndexer | None = None,
 ) -> KbIndexWorker:
     resolved = settings if settings is not None else load_settings()
     store = build_job_store(resolved)
@@ -204,6 +255,8 @@ def build_index_worker(
         index_limit=index_limit,
         run_index=run_index,
         renew=renew,
+        settings=resolved,
+        indexer=indexer,
     )
 
 
@@ -228,6 +281,7 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    worker: KbIndexWorker | None = None
     try:
         worker = build_index_worker(
             owner=args.owner,
@@ -239,23 +293,27 @@ def main(argv: list[str] | None = None) -> int:
     except (ConfigError, KnowledgeError) as exc:
         print(f"失败：{exc}")
         return 1
+    assert worker is not None
     print(f"kb-worker owner={worker.owner} mode={'once' if args.once else 'loop'}")
-    if args.once:
-        done = worker.run_once()
-        if done is None:
-            print("idle：无待处理 index 任务")
-            return 0
-        print(
-            f"job_id={done.job_id} status={done.status} "
-            f"attempts={done.attempts}/{done.max_attempts} error={done.error}"
-        )
-        return 0 if done.status in {"succeeded", "pending"} else 1
     try:
-        worker.run_forever()
-    except KeyboardInterrupt:
-        worker.stop()
-        print("已停止")
-    return 0
+        if args.once:
+            done = worker.run_once()
+            if done is None:
+                print("idle：无待处理 index 任务")
+                return 0
+            print(
+                f"job_id={done.job_id} status={done.status} "
+                f"attempts={done.attempts}/{done.max_attempts} error={done.error}"
+            )
+            return 0 if done.status in {"succeeded", "pending"} else 1
+        try:
+            worker.run_forever()
+        except KeyboardInterrupt:
+            worker.stop()
+            print("已停止")
+        return 0
+    finally:
+        worker.close()
 
 
 if __name__ == "__main__":

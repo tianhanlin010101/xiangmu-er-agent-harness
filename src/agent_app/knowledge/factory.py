@@ -107,6 +107,12 @@ class Database:
     def connection(self):
         return self._pool.connection()
 
+    def close(self) -> None:
+        pool = getattr(self, "_pool", None)
+        if pool is not None:
+            pool.close()
+            self._pool = None  # type: ignore[assignment]
+
     def ensure_schema(self) -> None:
         folder = Path(__file__).with_name("migrations")
         with self.connection() as conn:

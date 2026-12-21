@@ -193,6 +193,26 @@ class PgKbJobStore:
             raise ConfigError("lease_seconds 必须 > 0")
         lease_until = _utcnow() + timedelta(seconds=lease_seconds)
         with self._db.connection() as conn:
+            # 已达 max_attempts 的过期 running：直接 failed，禁止再次执行。
+            conn.execute(
+                """
+                UPDATE kb_job
+                   SET status = 'failed',
+                       owner = '',
+                       lease_expires_at = NULL,
+                       finished_at = COALESCE(finished_at, now()),
+                       error = CASE
+                           WHEN error = '' THEN 'lease expired after max attempts'
+                           ELSE error
+                       END
+                 WHERE job_type = %s
+                   AND status = 'running'
+                   AND lease_expires_at IS NOT NULL
+                   AND lease_expires_at < now()
+                   AND attempts >= max_attempts
+                """,
+                (job_type,),
+            )
             row = conn.execute(
                 """
                 WITH candidate AS (
@@ -205,6 +225,7 @@ class PgKbJobStore:
                                 status = 'running'
                             AND lease_expires_at IS NOT NULL
                             AND lease_expires_at < now()
+                            AND attempts < max_attempts
                             )
                        )
                      ORDER BY created_at ASC, job_id ASC
