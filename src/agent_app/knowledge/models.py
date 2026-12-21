@@ -116,3 +116,27 @@ class ChunkDraft:
     metadata: dict
     source_start_line: int = 0
     source_end_line: int = 0
+
+
+KB_JOB_TYPES = ("ingest", "index")
+KB_JOB_STATUSES = ("pending", "running", "succeeded", "failed")
+
+
+@dataclass(frozen=True)
+class KbJob:
+    """知识库异步任务（队列行，不含文件正文）。"""
+
+    job_id: UUID
+    job_type: str
+    payload: dict
+    status: str = "pending"
+    knowledge_base_id: UUID | None = None
+    attempts: int = 0
+    max_attempts: int = 3
+    owner: str = ""
+    lease_expires_at: datetime | None = None
+    error: str = ""
+    created_by: str = ""
+    created_at: datetime | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None

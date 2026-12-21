@@ -57,7 +57,12 @@ def _index_document(settings, db, indexer, result) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="上传知识库 Markdown")
+    parser = argparse.ArgumentParser(
+        description=(
+            "同步上传知识库 Markdown（排查/重试用）。"
+            "默认异步路径：enqueue_kb_job.py enqueue --type ingest + run_kb_worker.py"
+        )
+    )
     parser.add_argument("--kb-id", required=True)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--file", help="单个 Markdown 文件")

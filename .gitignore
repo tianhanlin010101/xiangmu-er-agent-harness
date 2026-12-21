@@ -4,6 +4,8 @@ __pycache__/
 .cache/
 *.py[cod]
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 *.egg-info/
 dist/
 build/
@@ -14,5 +16,7 @@ deploy/.env
 deploy/secrets/
 deploy/alertmanager/alertmanager.yml
 deploy/loadtest/.env.loadtest
+deploy/.local-smoke.env
+deploy/.local-smoke/
 reports/
 backups/

@@ -93,7 +93,7 @@ class Settings(BaseSettings):
     api_tenant_id: str = "demo"
     api_store_id: str = "store-1"
     api_operator_id: str = "api"
-    api_max_concurrency: int = 2
+    api_max_concurrency: int = 12
     api_shutdown_timeout: float = 10.0
 
     app_env: Literal["dev", "test", "prod"] = "dev"

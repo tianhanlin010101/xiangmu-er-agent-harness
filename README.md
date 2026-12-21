@@ -210,19 +210,24 @@ Docker 29 + WSL 上内嵌 DNS `127.0.0.11` 可能超时，因此 Compose 固定�
 docker compose -f deploy/compose.prod.yml --env-file deploy/.env up -d --build
 ```
 
-压测用独立项目 `deploy/compose.loadtest.yml`：真实 API 镜像 + 真实 Postgres + 假 LLM，直连 `127.0.0.1:8001`，不走 Caddy，不用生产密钥。`API_MAX_CONCURRENCY=4` 时客户端并发 4 仍可能看到少量 429：任务终态写入后槽位要等 worker 收尾才释放。429 不计任务失败；客户端应退避重试，不要为此改状态机。
+目标拓扑：**1×API（`API_MAX_CONCURRENCY=12`，单 uvicorn）+ 1×知识库 worker**（同镜像、不同命令，不进 Caddy）。会话锁/幂等仍在 API 进程内；知识库入库/索引由 worker 串行领取 Postgres `kb_job`，不引入 Redis/Celery，不加第二 API 进程。
+
+压测用独立项目 `deploy/compose.loadtest.yml`：API + Postgres + 假 LLM + Weaviate + kb-worker，直连 `127.0.0.1:8001`，不走 Caddy，不用生产密钥。客户端并发等于容量上限时，任务终态写入后槽位要等收尾才释放，仍可能看到少量 429；429 不计任务失败，客户端应退避重试，不要为此改状态机。
 
 ```powershell
 Copy-Item deploy\loadtest\.env.loadtest.example deploy\loadtest\.env.loadtest
 docker compose -f deploy/compose.loadtest.yml --env-file deploy/loadtest/.env.loadtest up -d --build
+# 可选：灌文档并入队 index，观察 API 12 并发与 kb-worker 并行
+# 在 deploy 目录执行（WSL）：docker compose -f compose.loadtest.yml --env-file loadtest/.env.loadtest exec -T kb-worker python /app/seed_kb_index_job.py
 $sha = (git rev-parse --short HEAD).Trim()
 $digest = docker image inspect --format "{{.Id}}" agent-harness-api:0.3.0
 # Windows 上 Docker 只在 WSL 里时，把上一行换成：wsl docker image inspect --format "{{.Id}}" agent-harness-api:0.3.0
-.\.venv\Scripts\python.exe scripts\loadtest_api.py --base-url http://127.0.0.1:8001 --api-key loadtest-api-key --requests 40 --concurrency 4 --git-sha $sha --image-tag agent-harness-api:0.3.0 --image-digest $digest --output docs\loadtest-0.3.0.md
-# 若要断言运行前 Histogram 为空，先重启 loadtest API，再加 --fresh-metrics
+.\.venv\Scripts\python.exe scripts\loadtest_api.py --base-url http://127.0.0.1:8001 --api-key loadtest-api-key --requests 12 --concurrency 12 --fresh-metrics --git-sha $sha --image-tag agent-harness-api:0.3.0 --image-digest $digest --output docs\loadtest-c12-with-kb-worker.json
 ```
 
-D4 真实模型补测使用 `--llm-mode real`；本轮 20 个请求、并发 4、真实 DeepSeek 小流量的结果和 worker 判断见 [docs/loadtest-d4-real-assessment.md](docs/loadtest-d4-real-assessment.md)。
+假 LLM 的 12 并发 API-only 基线见 [docs/loadtest-c12.md](docs/loadtest-c12.md)；与 kb-worker 并行的联合压测见 [docs/loadtest-c12-with-kb-worker.md](docs/loadtest-c12-with-kb-worker.md)。D4 真实模型补测（20 请求、并发 4）见 [docs/loadtest-d4-real-assessment.md](docs/loadtest-d4-real-assessment.md)；那是旧基线，不能代替 12 并发或「API+KB worker」结论。
+
+生产启用真实 Embedding 时：`-f deploy/compose.prod.yml -f deploy/compose.embedding.yml`（会同时给 api 与 kb-worker 注入 `embedding_api_key`）。知识库 Markdown 默认只读挂载仓库 `knowledge/`；可写上传目录为卷 `prod_kb_data`（容器内 `/data/knowledge-uploads`，按需把 `KB_DATA_ROOT` 指过去）。
 
 ## 数据备份与恢复（最小版）
 

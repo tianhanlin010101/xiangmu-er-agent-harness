@@ -126,6 +126,15 @@ class OpenAICompatEmbedder:
             max_retries=max_retries,
         )
 
+    def close(self) -> None:
+        client = getattr(self, "_client", None)
+        if client is None:
+            return
+        closer = getattr(client, "close", None)
+        if callable(closer):
+            closer()
+        self._client = None  # type: ignore[assignment]
+
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         if not texts:
             return []

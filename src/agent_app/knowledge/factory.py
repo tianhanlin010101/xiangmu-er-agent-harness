@@ -107,6 +107,12 @@ class Database:
     def connection(self):
         return self._pool.connection()
 
+    def close(self) -> None:
+        pool = getattr(self, "_pool", None)
+        if pool is not None:
+            pool.close()
+            self._pool = None  # type: ignore[assignment]
+
     def ensure_schema(self) -> None:
         folder = Path(__file__).with_name("migrations")
         with self.connection() as conn:
@@ -117,21 +123,29 @@ class Database:
             conn.commit()
 
 
-def build_ingestor(settings: Settings | None = None) -> Ingestor:
-    """用途：脚本入口。未配置 DSN 时抛 DatabaseUnavailable。"""
+def build_ingestor(settings: Settings | None = None, *, db=None) -> Ingestor:
+    """用途：脚本/worker 入口。可注入已有 Database，避免重复连接池。"""
     resolved = settings if settings is not None else load_settings()
-    db = _database(resolved)
+    database = db if db is not None else _database(resolved)
     from agent_app.knowledge.chunk_store import PgChunkStore
     from agent_app.knowledge.document_store import PgDocumentStore
     from agent_app.knowledge.rule_store import PgRuleStore
 
     return Ingestor(
-        db=db,
-        rules=PgRuleStore(db),
-        documents=PgDocumentStore(db),
-        chunks=PgChunkStore(db),
+        db=database,
+        rules=PgRuleStore(database),
+        documents=PgDocumentStore(database),
+        chunks=PgChunkStore(database),
         vector_enabled=resolved.embedding_enabled,
     )
+
+
+def build_job_store(settings: Settings | None = None):
+    """用途：知识库异步任务入队/查询。不执行入库或索引。"""
+    from agent_app.knowledge.job_store import PgKbJobStore
+
+    resolved = settings if settings is not None else load_settings()
+    return PgKbJobStore(_database(resolved))
 
 
 def _database(settings: Settings):

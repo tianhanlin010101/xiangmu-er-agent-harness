@@ -29,7 +29,7 @@ services:
       retries: 10
 
   weaviate:
-    image: semitechnologies/weaviate:1.28.5
+    image: semitechnologies/weaviate:1.32.4
     restart: unless-stopped
     environment:
       QUERY_DEFAULTS_LIMIT: "25"
@@ -85,6 +85,51 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
+      start_period: 30s
+    stop_grace_period: 25s
+
+  # 与 API 同镜像、不同命令；不对外暴露端口；不进 Caddy 上游。
+  kb-worker:
+    image: agent-harness-api:0.3.0
+    restart: unless-stopped
+    command:
+      [
+        "python",
+        "-m",
+        "agent_app.knowledge.worker",
+        "--poll-seconds",
+        "2",
+        "--lease-seconds",
+        "120",
+      ]
+    env_file:
+      - .env
+    environment:
+      APP_ENV: prod
+      WEAVIATE_URL: ${WEAVIATE_URL:-http://weaviate:8080}
+      WEAVIATE_GRPC_PORT: ${WEAVIATE_GRPC_PORT:-50051}
+      KB_DATA_ROOT: /data/knowledge
+    secrets:
+      - postgres_dsn
+    volumes:
+      - ../knowledge:/data/knowledge:ro
+      - prod_kb_data:/data/knowledge-uploads
+    extra_hosts:
+      - "postgres:172.30.20.10"
+      - "weaviate:172.30.20.11"
+    networks:
+      default:
+        ipv4_address: 172.30.20.16
+    depends_on:
+      postgres:
+        condition: service_healthy
+      weaviate:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
       start_period: 30s
     stop_grace_period: 25s
 
@@ -150,10 +195,13 @@ secrets:
     file: ./secrets/postgres_dsn
   postgres_password:
     file: ./secrets/postgres_password
+  embedding_api_key:
+    file: ./secrets/embedding_api_key
 
 volumes:
   prod_pgdata:
   prod_weaviate:
+  prod_kb_data:
   caddy_data:
   caddy_config:
   prometheus_data:
