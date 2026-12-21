@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -7,6 +11,24 @@ import pytest
 from agent_app.knowledge.exceptions import ConfigError, DatabaseUnavailable
 from agent_app.knowledge.factory import build_ingestor, build_job_store
 from agent_app.knowledge.job_store import PgKbJobStore, validate_job_payload
+
+_ROOT = Path(__file__).resolve().parents[1]
+_ENQUEUE_SCRIPT = _ROOT / "scripts" / "enqueue_kb_job.py"
+
+
+def _run_enqueue_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    return subprocess.run(
+        [sys.executable, str(_ENQUEUE_SCRIPT), *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=str(_ROOT),
+        env=env,
+    )
 
 
 def test_validate_ingest_payload_requires_path_and_uploader() -> None:
@@ -55,32 +77,29 @@ def test_validate_rejects_doc_key_and_version_label_in_payload() -> None:
         )
 
 
-def test_enqueue_cli_rejects_doc_key_and_omits_from_help(capsys) -> None:
-    import scripts.enqueue_kb_job as enqueue_mod
-
-    with pytest.raises(SystemExit) as help_exc:
-        enqueue_mod.main(["enqueue", "--help"])
-    assert help_exc.value.code == 0
-    help_text = capsys.readouterr().out
+def test_enqueue_cli_rejects_doc_key_and_omits_from_help() -> None:
+    # 子进程跑真实脚本，避免把 scripts/ 当包导入（Linux CI 会 ModuleNotFoundError）。
+    help_proc = _run_enqueue_cli(["enqueue", "--help"])
+    assert help_proc.returncode == 0
+    help_text = help_proc.stdout or ""
     assert "--doc-key" not in help_text
     assert "--version-label" not in help_text
 
-    with pytest.raises(SystemExit) as bad_exc:
-        enqueue_mod.main(
-            [
-                "enqueue",
-                "--type",
-                "ingest",
-                "--kb-id",
-                str(uuid4()),
-                "--path",
-                "knowledge/a.md",
-                "--doc-key",
-                "refund",
-            ]
-        )
-    assert bad_exc.value.code == 2  # argparse 未知参数
-    err = capsys.readouterr().err
+    bad_proc = _run_enqueue_cli(
+        [
+            "enqueue",
+            "--type",
+            "ingest",
+            "--kb-id",
+            str(uuid4()),
+            "--path",
+            "knowledge/a.md",
+            "--doc-key",
+            "refund",
+        ]
+    )
+    assert bad_proc.returncode == 2  # argparse 未知参数
+    err = bad_proc.stderr or ""
     assert "doc-key" in err or "unrecognized" in err.lower()
 
 
