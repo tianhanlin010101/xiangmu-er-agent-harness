@@ -210,7 +210,7 @@ Docker 29 + WSL 上内嵌 DNS `127.0.0.11` 可能超时，因此 Compose 固定�
 docker compose -f deploy/compose.prod.yml --env-file deploy/.env up -d --build
 ```
 
-压测用独立项目 `deploy/compose.loadtest.yml`：真实 API 镜像 + 真实 Postgres + 假 LLM，直连 `127.0.0.1:8001`，不走 Caddy，不用生产密钥。`API_MAX_CONCURRENCY=4` 时客户端并发 4 仍可能看到少量 429：任务终态写入后槽位要等 worker 收尾才释放。429 不计任务失败；客户端应退避重试，不要为此改状态机。
+压测用独立项目 `deploy/compose.loadtest.yml`：真实 API 镜像 + 真实 Postgres + 假 LLM，直连 `127.0.0.1:8001`，不走 Caddy，不用生产密钥。目标并发为 **`API_MAX_CONCURRENCY=12`（单 uvicorn 进程）**。客户端并发等于容量上限时，任务终态写入后槽位要等 worker 收尾才释放，仍可能看到少量 429；429 不计任务失败，客户端应退避重试，不要为此改状态机。
 
 ```powershell
 Copy-Item deploy\loadtest\.env.loadtest.example deploy\loadtest\.env.loadtest
@@ -218,11 +218,11 @@ docker compose -f deploy/compose.loadtest.yml --env-file deploy/loadtest/.env.lo
 $sha = (git rev-parse --short HEAD).Trim()
 $digest = docker image inspect --format "{{.Id}}" agent-harness-api:0.3.0
 # Windows 上 Docker 只在 WSL 里时，把上一行换成：wsl docker image inspect --format "{{.Id}}" agent-harness-api:0.3.0
-.\.venv\Scripts\python.exe scripts\loadtest_api.py --base-url http://127.0.0.1:8001 --api-key loadtest-api-key --requests 40 --concurrency 4 --git-sha $sha --image-tag agent-harness-api:0.3.0 --image-digest $digest --output docs\loadtest-0.3.0.md
+.\.venv\Scripts\python.exe scripts\loadtest_api.py --base-url http://127.0.0.1:8001 --api-key loadtest-api-key --requests 48 --concurrency 12 --git-sha $sha --image-tag agent-harness-api:0.3.0 --image-digest $digest --output docs\loadtest-c12.md
 # 若要断言运行前 Histogram 为空，先重启 loadtest API，再加 --fresh-metrics
 ```
 
-D4 真实模型补测使用 `--llm-mode real`；本轮 20 个请求、并发 4、真实 DeepSeek 小流量的结果和 worker 判断见 [docs/loadtest-d4-real-assessment.md](docs/loadtest-d4-real-assessment.md)。
+假 LLM 的 12 并发基线见 [docs/loadtest-c12.md](docs/loadtest-c12.md)。D4 真实模型补测（20 请求、并发 4）见 [docs/loadtest-d4-real-assessment.md](docs/loadtest-d4-real-assessment.md)；那是旧基线，不能代替 12 并发结论。
 
 ## 数据备份与恢复（最小版）
 

@@ -58,7 +58,7 @@ services:
       EMBEDDING_ENABLED: "false"
       KB_IDS: ""
       SEMANTIC_ENABLED: "false"
-      API_MAX_CONCURRENCY: "4"
+      API_MAX_CONCURRENCY: "12"
       API_TENANT_ID: demo
       API_STORE_ID: store-1
       API_OPERATOR_ID: loadtest

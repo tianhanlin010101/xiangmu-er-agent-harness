@@ -57,7 +57,7 @@ def create_app(
             execution = ExecutionService(
                 runner,
                 deps.task_store,
-                max_concurrency=int(getattr(settings, "api_max_concurrency", 2) or 2),
+                max_concurrency=int(getattr(settings, "api_max_concurrency", 12) or 12),
                 shutdown_timeout=float(getattr(settings, "api_shutdown_timeout", 10.0) or 10.0),
                 lease_seconds=float(getattr(settings, "task_lease_seconds", 30) or 30),
                 heartbeat_seconds=float(getattr(settings, "task_heartbeat_seconds", 10) or 10),
